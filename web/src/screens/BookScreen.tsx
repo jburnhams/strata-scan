@@ -151,7 +151,7 @@ export function Pages({ pages }: { pages: Load<PageSummary[]> }) {
           {ps.map(p => (
             <li key={p.id}>
               <Link to={`/pages/${p.id}`} className="grid gap-1 rounded-control type-caption text-muted-foreground">
-                <Thumbnail src={withBase(paths.pageImage(p.id, 'thumb'))} alt="" aspect="2/3" fit="contain" missing="Not drawn yet" className="w-full">
+                <Thumbnail src={withBase(p.thumb)} alt="" aspect="2/3" fit="contain" missing="Not drawn yet" className="w-full">
                   {needsLook(p) && <Status tone="warning" className="absolute top-1 left-1">Look</Status>}
                 </Thumbnail>
                 <span className="truncate text-foreground">{pageName(p)}</span>
@@ -181,7 +181,7 @@ function Pictures({ book }: { book: Book }) {
           {fs.map(f => (
             <li key={f.id}>
               <Link to={`/pages/${f.page_id}?tab=pictures`} className="grid gap-1 rounded-control type-caption text-muted-foreground">
-                <Thumbnail src={withBase(paths.figureImage(f.id))} alt={f.caption ?? `Picture on page ${f.page_position}`} aspect={f.w / f.h > 1.2 ? '4/3' : '3/4'} fit="contain" missing="Picture not cut yet" className="w-full" />
+                <Thumbnail src={withBase(f.image)} alt={f.caption ?? `Picture on page ${f.page_position}`} aspect={f.w / f.h > 1.2 ? '4/3' : '3/4'} fit="contain" missing="Picture not cut yet" className="w-full" />
                 <span className="truncate text-foreground">{f.caption ?? pageName({ position: f.page_position, label: f.page_label })}</span>
               </Link>
             </li>

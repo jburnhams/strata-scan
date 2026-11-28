@@ -7,6 +7,7 @@ import uvicorn
 from books import book_pdf, on_bed, page
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy.orm import Session
 
 from stratascan.server import app as server_app
 from stratascan.server.app import create_app
@@ -71,6 +72,17 @@ def test_a_book_from_a_path_through_to_its_files(api, tmp_path):
         r = api.get(url)
         assert r.status_code == 200
         assert Image.open(io.BytesIO(r.content)).width > 10
+    # the grids' thumbnails come by signed links, served from disk with no database
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(Session, "execute", lambda *_a, **_k: pytest.fail("a thumbnail asked the database"))
+        for link in (pages[1]["thumb"], figs[0]["image"]):
+            assert link.startswith("/api/files/")
+            assert "?v=" in link
+            r = api.get(link)
+            assert r.status_code == 200
+            assert Image.open(io.BytesIO(r.content)).width > 10
+    signature, _ = pages[1]["thumb"][len("/api/files/") :].split("/", 1)
+    assert api.get(pages[2]["thumb"].replace(pages[2]["thumb"].split("/")[3], signature)).status_code == 404
     r = api.get(f"/api/scans/{full['scan']['id']}/image?angle=2")
     assert r.headers["content-type"] == "image/jpeg"
     assert 0.5 < float(r.headers["x-scale"]) <= 1.0
@@ -172,3 +184,18 @@ def test_main_serves_on_the_default_port(monkeypatch):
     monkeypatch.setattr(uvicorn, "run", lambda app, host, port, log_level: runs.append((host, port, log_level)))
     server_app.main(["--host", "127.0.0.1", "--port", "8368"])
     assert runs == [("127.0.0.1", 8368, "warning")]
+
+
+def test_a_link_into_a_data_folder_chosen_after_start_is_served(api, tmp_path, monkeypatch):
+    """The files route is registered once; a folder chosen later on the Settings screen is served without a restart."""
+    new = tmp_path / "moved"
+    (new / "books" / "1" / "previews").mkdir(parents=True)
+    pic = new / "books" / "1" / "previews" / "p.png"
+    Image.new("RGB", (20, 20)).save(pic)
+    monkeypatch.setenv("STRATASCAN_DATA", str(new))
+    from stratascan import settings
+
+    assert settings.data_dir() == str(new)
+    r = api.get(server_app.file_link(str(pic)))
+    assert r.status_code == 200
+    assert Image.open(io.BytesIO(r.content)).width == 20

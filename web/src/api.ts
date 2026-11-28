@@ -63,6 +63,8 @@ export interface PageSummary {
   error: string | null
   /** The checks on the page set in type; null until it is. A failed page keeps its scan in the finished PDF. */
   gate: { passed: boolean; reasons: string[] } | null
+  /** The thumbnail's signed link (strata-python's Links): served from disk with no database lookup; 404 until it is drawn. */
+  thumb: string
 }
 
 /** A page's scan against its finished page (`GET /api/books/{id}/compare`, compare.py). */
@@ -87,7 +89,7 @@ export interface PageMatch {
 export interface Line { text: string; box: [number, number, number, number]; conf: number }
 export interface Figure { id: number; page_id: number; x: number; y: number; w: number; h: number; caption: string | null; hand: boolean }
 /** A picture as the book lists it (`GET /api/books/{id}/figures`): with its page's position and label. */
-export interface BookFigure extends Figure { page_position: number; page_label: string | null }
+export interface BookFigure extends Figure { page_position: number; page_label: string | null; /** the picture's signed link, as `PageSummary.thumb` */ image: string }
 
 /** `GET /api/pages/{id}`: the page with its scan, its text and lines, its pictures and its neighbours. */
 export interface PageDetail extends PageSummary {
@@ -138,7 +140,6 @@ export const paths = {
   pageFigures: (id: number) => `/api/pages/${id}/figures`,
   scanPages: (id: number) => `/api/scans/${id}/pages`,
   scanImage: (id: number, angle: number) => `/api/scans/${id}/image?angle=${angle}`,
-  figureImage: (id: number) => `/api/figures/${id}/image`,
   compare: (id: number) => `/api/books/${id}/compare`,
   finishedImage: (id: number) => `/api/pages/${id}/finished`,
   spread: (book: number, pages: number[], side: 'scan' | 'finished') => `/api/books/${book}/spread?pages=${pages.join(',')}&side=${side}`,

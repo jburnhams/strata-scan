@@ -8,7 +8,7 @@
 // `states: { error: [booksError] }` in the visual config.
 import { delay, http, HttpResponse } from 'msw'
 import { paths, type Book, type Figure, type PageDetail, type PageMatch, type PageSummary, type Settings, type Stage } from '../api'
-import { collier, defaultSettings, initialBooks, page14, page9, pageDetail, wardMatches, systemNearlyFull as nearlyFull, systemNoModels as noModels, systemStatus, ward, wardFigures, wardPages } from './fixtures'
+import { collier, defaultSettings, initialBooks, page14, page9, pageDetail, wardMatches, systemNearlyFull as nearlyFull, systemNoModels as noModels, systemStatus, thumbLink, ward, wardFigures, wardPages } from './fixtures'
 import { coverPage, picturePage, textPage } from './images'
 
 /** What the mock server holds. Writes change it, so a test can add a book and see it listed. */
@@ -130,7 +130,7 @@ export const handlers = [
     const old = mock.pages.filter(p => p.scan_id === scanId)
     if (!old.length) return refused(`there is no scan ${scanId}`, 404)
     const first = old[0]
-    const made: PageSummary[] = pages.map((x, i) => ({ ...first, id: 1000 + scanId * 10 + i, side: pages.length === 2 ? x.side : 'single', angle: x.angle, crop: x.crop, hand: true, confidence: 1, read: false, words: 0, figures: 0 }))
+    const made: PageSummary[] = pages.map((x, i) => ({ ...first, id: 1000 + scanId * 10 + i, side: pages.length === 2 ? x.side : 'single', angle: x.angle, crop: x.crop, hand: true, confidence: 1, read: false, words: 0, figures: 0, thumb: thumbLink(1000 + scanId * 10 + i) }))
     const at = mock.pages.indexOf(first)
     mock.pages = [...mock.pages.slice(0, at), ...made, ...mock.pages.slice(at + old.length)].map((p, i) => ({ ...p, position: i + 1 }))
     return HttpResponse.json(mock.pages.filter(p => p.scan_id === scanId))
@@ -149,7 +149,9 @@ export const handlers = [
   http.get(at('/api/pages/:id/image'), ({ params }) => pagePicture(Number(params.id))),
   http.get(at('/api/pages/:id/finished'), ({ params }) => (mock.matches.find(m => m.page_id === Number(params.id))?.finished ? pagePicture(Number(params.id)) : refused('the page is not set yet: set the book in type first', 404))),
   http.get(at('/api/scans/:id/image'), ({ params }) => pagePicture(mock.pages.find(p => p.scan_id === Number(params.id))?.id ?? 0)),
-  http.get(at('/api/figures/:id/image'), () => jpeg(picturePage)),
+  // the signed links of page_json and figure_json, answered by their path
+  http.get(at('/api/files/:sig/books/:book/previews/:name'), ({ params }) => pagePicture(Number(String(params.name).replace(/\D/g, '')))),
+  http.get(at('/api/files/:sig/books/:book/figures/:name'), () => jpeg(picturePage)),
 ]
 
 function newBook(title: string, source: string): Book {
