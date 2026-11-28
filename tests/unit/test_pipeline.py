@@ -837,3 +837,33 @@ def test_a_book_set_before_its_sample_reuses_the_faces_its_pages_were_given(make
     got = runner.book_faces(b)
     assert got is not None
     assert got[0] == "caslon"
+
+
+def test_a_dark_page_that_is_all_its_scan_is_kept_whole_not_cut_to_a_patch(make_book, fake_models):
+    """A book scanned with no bed: a dark full-page photograph is its scan, kept as it is, not cut to the thing in it (its dark edge is no
+    backdrop)."""
+    import cv2
+    import numpy as np
+    from books import tesseract_ocr
+
+    fake_models.results = models_answers(fake_models)
+    r = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=layout.models_run)
+    b = make_book()
+    r.run(pipeline.Task(b, ("import", "detect", "read")))
+    page = pages_of(b)[1]
+    photo = np.full((1600, 1200, 3), 25, np.uint8)
+    photo[500:1100, 400:800] = (60, 90, 70)  # a puppet in a dark photograph
+    with store.session() as s:
+        scan = s.get(Scan, page.scan_id)
+        row = s.get(Page, page.id)
+        row.kind, row.angle, row.text = "picture", 0.0, ""
+        row.crop_x, row.crop_y, row.crop_w, row.crop_h = 0, 0, scan.width, scan.height
+        cv2.imwrite(os.path.join(files.book_dir(b), scan.file), cv2.resize(photo, (scan.width, scan.height)))
+    cv2.imwrite(files.page_png(b, page.id), cv2.resize(photo, (scan.width, scan.height)))
+    with store.session() as s:
+        s.query(Figure).filter(Figure.page_id == page.id).delete()
+    fake_models.jobs.clear()
+    r.run(pipeline.Task(b, ("rebuild",), (page.id,)))
+    (drawn,) = [j["params"] for j in fake_models.jobs if j["role"] == "page-build" and "out" in j["params"]]
+    assert drawn["image"] == files.page_png(b, page.id)  # the page as it is
+    assert drawn["groups"]["figures"][0]["box"] == [0.0, 0.0, 1000.0, 1000.0]

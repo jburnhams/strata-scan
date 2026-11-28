@@ -790,7 +790,10 @@ class Runner:
             # its paper (an inscription on the 1828 book's endpaper came out on a cream box)
             boxes = []
         if page.kind == "cover" or marks.dark(png):  # a picture found on the book photographed is the book itself
-            made["whole"] = made["book"] = True  # the book photographed: a cover, its spine, its edges
+            made["whole"] = True  # the book photographed: a cover, its spine, its edges
+            # cut to the book from its scan, unless the scan is the page already (a book scanned with no bed): the third book's page 116, a
+            # dark full-page photograph, was cut to the puppet in it, its dark edge taken for the backdrop
+            made["book"] = page.kind == "cover" or not self.whole_scan(page)
         elif not boxes:
             lifted = marks.lift(png, self.paper_hue(page.book_id))
             if lifted.share > marks.PATTERN:
@@ -845,6 +848,14 @@ class Runner:
                 p is not None and p.ocr is not None
             ):  # a page never read stays unread: its first reading guesses its kind (review)
                 p.ocr = dict(p.ocr, gate=verdict)
+
+    def whole_scan(self, page: Page) -> bool:
+        """Whether the page is (nearly) all of its scan: a book scanned with no bed round its pages."""
+        with store.session() as s:
+            scan = s.get(Scan, page.scan_id)
+        if scan is None or not scan.width or not scan.height:
+            return False
+        return page.crop_w * page.crop_h >= 0.95 * scan.width * scan.height
 
     def book_in(self, page: Page, out: str) -> str | None:
         """The book cut from the page's whole scan (turned by its angle), trimmed of the backdrop it lies on (marks.book_box), written to
