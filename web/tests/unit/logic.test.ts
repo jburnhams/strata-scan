@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { colorSchemeScript, format } from 'strata-react'
 import { clampCrop, describeBook, wrapAngle, folderProblem, pageName, turnCrop, turnedSize, wholeProblem, withBase } from '../../src/api'
-import { collier, page14, page9, systemNearlyFull, systemNoModels, systemStatus, ward, wardMatches, wardPages } from '../../src/mocks/fixtures'
+import { collier, page14, page9, systemNearlyFull, systemNoModels, systemStatus, ward, wardMatches, wardPages, wardPictures } from '../../src/mocks/fixtures'
+import { describePictures, explain as explainPicture, kindWord, notDrawn, pictureName, sentence, svgSize } from '../../src/screens/PicturesScreen'
 import { describeShelf, pickPdf } from '../../src/screens/BooksScreen'
 import { describeMatches, explain, viewsFor } from '../../src/screens/CompareScreen'
 import { describeWork, needsLook } from '../../src/screens/BookScreen'
@@ -150,5 +151,37 @@ describe('compare', () => {
     expect(explain(p16)).toBe('The ink agrees 38%. The type passed its checks.')
     expect(explain({ ...p22, gate: null })).toBe("The ink agrees 2%. The finished page has almost none of the scan's ink.")
     expect(explain(p41)).toBe('Not set in type yet.')
+  })
+})
+
+describe('pictures', () => {
+  const at = (position: number) => wardPictures.find(p => p.position === position)!
+  it('says how many are line art, redrawn and to look at', () => {
+    expect(describePictures([])).toBe('No pictures yet: the book has to be read first, which cuts them out of its pages.')
+    expect(describePictures(wardPictures.map(p => ({ ...p, kind: null, vector: null, look: false, why: [] })))).toMatch(/^7\spictures, not looked at yet/)
+    expect(describePictures(wardPictures)).toMatch(/^6\spictures: 4\sare line art, 4 redrawn\. 1\spicture to look at: Page 43, the drawing's ink agrees only 61%\. 1\spicture not looked at yet\.$/)
+    expect(describePictures(wardPictures.filter(p => p.kind && !p.look))).toMatch(/^5\spictures: 3\sare line art, 3 redrawn\.$/)
+  })
+  it('names a picture by its page and caption, and its kind in words', () => {
+    expect(pictureName(at(22))).toBe('Page 22, 12, Punch and the Constable')
+    expect(kindWord('wood-engraving')).toBe('wood engraving')
+  })
+  it('makes a reason a sentence and sizes a drawing', () => {
+    expect(sentence('fine hatching')).toBe('Fine hatching.')
+    expect(sentence('Is it a woodcut?')).toBe('Is it a woodcut?')
+    expect(svgSize(at(9))).toBe('–')
+    expect(svgSize(at(3))).toBe(format.bytes(at(3).vector!.bytes))
+  })
+  it('says why there is no drawing', () => {
+    expect(notDrawn(at(22))).toBe('Not looked at yet')
+    expect(notDrawn(at(9))).toBe('Not redrawn: halftone is kept as a picture')
+    expect(notDrawn({ ...at(3), vector: null })).toBe('Not redrawn yet')
+  })
+  it('explains what is known of a picture', () => {
+    expect(explainPicture(at(22))).toBe('Its kind has not been asked yet.')
+    expect(explainPicture(at(1))).toBe('Colour print (illustration, in colour). Printed in flat colours. Not line art, so kept as a picture.')
+    expect(explainPicture({ ...at(3), vector: null })).toBe('Engraving (illustration). Line art, not redrawn yet.')
+    expect(explainPicture({ ...at(3), why: ['line art not redrawn yet', 'odd'] })).toMatch(/^Engraving \(illustration\)\. Redrawn by potrace-tones as .* of SVG; its ink agrees 93%\. Line art not redrawn yet\. Odd\.$/)
+    expect(explainPicture({ ...at(3), vector: { ...at(3).vector!, engine: null, match: null } })).toMatch(/^Engraving \(illustration\)\. Redrawn by the vectorise role as .* of SVG\.$/)
   })
 })

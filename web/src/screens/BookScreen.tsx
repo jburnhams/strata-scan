@@ -89,6 +89,7 @@ export function BookScreen() {
             <RunButton book={id} stages={['read', 'export']} busy={job.running} onStarted={started} labels={{ idle: 'Read again', pending: 'Starting…', done: 'Started' }} />
             <RunButton book={id} stages={['rebuild', 'export']} busy={job.running || !book?.read} onStarted={started} labels={{ idle: 'Set in type', pending: 'Starting…', done: 'Started' }} />
             <ButtonLink to={`/books/${id}/compare`} variant="outline">Compare with the scans</ButtonLink>
+            <ButtonLink to={`/books/${id}/pictures`} variant="outline">Pictures and drawings</ButtonLink>
             <RunButton book={id} stages={['export']} busy={job.running} onStarted={started} labels={{ idle: 'Make the files', pending: 'Making…', done: 'Started' }} primary />
           </div>
         }

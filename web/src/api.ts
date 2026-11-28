@@ -8,7 +8,7 @@ import { fetchJson } from 'strata-react'
 export interface Settings { data_dir: string; max_dpi: string; workers: string }
 
 /** The stage a book is in: `idle` when nothing runs. */
-export type Stage = 'idle' | 'import' | 'detect' | 'read' | 'rebuild' | 'export'
+export type Stage = 'idle' | 'import' | 'detect' | 'read' | 'rebuild' | 'pictures' | 'export'
 
 /** `GET /api/books` and `GET /api/books/{id}` (which adds `files`: name → modified, seconds since the epoch). */
 export interface Book {
@@ -86,6 +86,28 @@ export interface PageMatch {
   why: string[]
 }
 
+/** What kind a picture is, as strata-models' `image-kind` role said (pictures.py): one of its twenty kinds, in a group; `line_art` when it is
+ * ink on paper only, which is what gets redrawn. */
+export interface PictureKind { kind: string; group: 'illustration' | 'photo' | 'other' | string; line_art: boolean; colour: boolean; why: string | null; model: string | null }
+
+/** A picture's kind and its drawing (`GET /api/books/{id}/pictures`, pictures.py): `vector` once a line-art picture has been redrawn as an
+ * SVG, with its size and how well it agrees with the picture (compare.py's measure: `ink` 0 to 1). */
+export interface PictureMatch {
+  figure_id: number
+  page_id: number
+  position: number
+  label: string | null
+  caption: string | null
+  w: number
+  h: number
+  /** Whether the picture has been cut out of its page (only a cut picture can be asked about). */
+  cut: boolean
+  kind: PictureKind | null
+  vector: { engine: string | null; model: string | null; bytes: number; nodes: number | null; match: { ink: number; ink_scan: number; ink_finished: number; shape: number } | null } | null
+  look: boolean
+  why: string[]
+}
+
 export interface Line { text: string; box: [number, number, number, number]; conf: number }
 export interface Figure { id: number; page_id: number; x: number; y: number; w: number; h: number; caption: string | null; hand: boolean }
 /** A picture as the book lists it (`GET /api/books/{id}/figures`): with its page's position and label. */
@@ -142,6 +164,10 @@ export const paths = {
   scanImage: (id: number, angle: number) => `/api/scans/${id}/image?angle=${angle}`,
   compare: (id: number) => `/api/books/${id}/compare`,
   finishedImage: (id: number) => `/api/pages/${id}/finished`,
+  pictures: (id: number) => `/api/books/${id}/pictures`,
+  figureImage: (id: number) => `/api/figures/${id}/image`,
+  figureVector: (id: number) => `/api/figures/${id}/vector`,
+  figureSvg: (id: number) => `/api/figures/${id}/vector.svg`,
   spread: (book: number, pages: number[], side: 'scan' | 'finished') => `/api/books/${book}/spread?pages=${pages.join(',')}&side=${side}`,
 } as const
 
@@ -155,6 +181,7 @@ export const keys = {
   bookFigures: (id: number) => ['books', id, 'figures'],
   page: (id: number) => ['pages', id],
   compare: (id: number) => ['books', id, 'compare'],
+  pictures: (id: number) => ['books', id, 'pictures'],
 } as const
 
 const send = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -176,19 +203,20 @@ export const api = {
   bookFigures: (id: number) => fetchJson<BookFigure[]>(withBase(paths.bookFigures(id))),
   page: (id: number) => fetchJson<PageDetail>(withBase(paths.page(id))),
   compare: (id: number) => fetchJson<PageMatch[]>(withBase(paths.compare(id))),
+  pictures: (id: number) => fetchJson<PictureMatch[]>(withBase(paths.pictures(id))),
   savePage: (id: number, change: Partial<{ angle: number; crop: Crop; kind: Kind; label: string; text: string }>) => fetchJson<PageDetail>(withBase(paths.page(id)), send('PATCH', change)),
   setScanPages: (scanId: number, pages: { side: Side; angle: number; crop: Crop }[]) => fetchJson<PageSummary[]>(withBase(paths.scanPages(scanId)), send('PUT', { pages })),
   setFigures: (pageId: number, figures: { x: number; y: number; w: number; h: number; caption?: string | null }[]) => fetchJson<Figure[]>(withBase(paths.pageFigures(pageId)), send('PUT', { figures })),
 }
 
 /** The book's stage in a word, for its status: "Reading", or "Ready" when nothing runs. */
-export const stageWord: Record<Stage, string> = { idle: 'Ready', import: 'Importing', detect: 'Finding pages', read: 'Reading', rebuild: 'Setting in type', export: 'Exporting' }
+export const stageWord: Record<Stage, string> = { idle: 'Ready', import: 'Importing', detect: 'Finding pages', read: 'Reading', rebuild: 'Setting in type', pictures: 'Redrawing pictures', export: 'Exporting' }
 
 /** Where a book is, as a sentence: "Reading page 12 of 206." or the error, or what it holds. */
 export function describeBook(b: Book): string {
   if (b.error) return `Stopped: ${b.error}.`
   if (b.stage !== 'idle') {
-    const what = { import: 'Importing scan', detect: 'Finding pages in scan', read: 'Reading page', rebuild: 'Setting in type page', export: 'Writing the files, step' }[b.stage]
+    const what = { import: 'Importing scan', detect: 'Finding pages in scan', read: 'Reading page', rebuild: 'Setting in type page', pictures: 'Redrawing picture', export: 'Writing the files, step' }[b.stage]
     return b.total ? `${what} ${b.done} of ${b.total}.` : `${stageWord[b.stage]}…`
   }
   if (!b.pages) return 'No pages yet.'

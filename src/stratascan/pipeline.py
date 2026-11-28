@@ -4,6 +4,8 @@
     detect   each scan's pages are found (geometry.find_pages), drawn (pages/<id>.png) and numbered in reading order
     read     each page is read by strata-models' `ocr` role (lines, words, a searchable PDF page), its pictures found (figures.py) and cut out,
              and its kind guessed (text, picture, blank, cover)
+    pictures (only when asked) each picture's kind (strata-models' image-kind role) and, for line art, it redrawn as an SVG (vectorise),
+             kept beside the picture (pictures.py), for the Pictures screen
     rebuild  (only when asked) each text page is set again in matching type (layout.rebuild_page) and checked (gate.check_page): a page that
              fails is tried by other routes and, failing those, kept as set and listed to look at; each picture page is its pictures cut
              onto clean paper
@@ -32,7 +34,7 @@ import math
 import os
 import threading
 from collections import Counter, deque
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -54,6 +56,7 @@ from stratascan import (
     kept,
     layout,
     marks,
+    pictures,
     qc,
     rows,
     settings,
@@ -70,8 +73,9 @@ ALL_STAGES = (
     "detect",
     "read",
     "rebuild",
+    "pictures",
     "export",
-)  # with the one only done when asked (minutes and cents a page)
+)  # with the ones only done when asked (rebuild: minutes and cents a page; pictures: a model call a picture)
 # (page png, pdf to write, languages, the scan's dpi) -> the ocr role's answer. The dpi matters twice: Tesseract sizes type by it, and the
 # PDF page it writes is the picture's pixels at that dpi (without it a 500 dpi page came out as a 1 m tall PDF page).
 OcrFn = Callable[[str, str, str, int], dict[str, Any]]
@@ -1201,6 +1205,51 @@ class Runner:
         finally:
             files.remove(trial)
 
+    def stage_pictures(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
+        """Each picture's kind, then a drawing of each one that is line art (pictures.py). Both rounds are queued in bulk (Jonathan, 2026-11-28:
+        every Claude call batched), so a cloud model answers them at the batch price. Only what is missing is asked: a picture already
+        answered keeps its answer until it is drawn again; pictures named (`pages`) are asked again whatever they hold."""
+        if self.run_model is None:
+            raise StageError("strata-models is not set up")
+        todo = [
+            (f, p, dpi)
+            for f, p, dpi in pictures.figures_of(book_id, pages)
+            if os.path.isfile(files.figure_png(book_id, f.id))
+        ]
+        if not todo:
+            raise StageError("the book has no pictures cut out yet: read it first")
+        fresh = pages is not None
+
+        def ask(role_call: pictures.Call) -> Mapping[str, Any]:
+            run = self.run_model
+            if run is None:  # pragma: no cover - checked above; the bulk wrapper swaps the function, never to None
+                raise StageError("strata-models is not set up")
+            role, params, model = role_call
+            return run(role, params, model)
+
+        def find_kind(t: tuple[Figure, Page, int]) -> None:
+            pictures.keep_kind(book_id, t[0].id, ask(pictures.kind_call(book_id, t[0].id)))
+
+        def draw(t: tuple[Figure, Page, int]) -> None:
+            pictures.keep_vector(book_id, t[0].id, ask(pictures.vector_call(book_id, t[0].id)), t[2])
+
+        need = [t for t in todo if fresh or pictures.kind_of(book_id, t[0].id) is None]
+        with self.queued_ahead([pictures.kind_call(book_id, f.id) for f, _, _ in need], batch=True):
+            errors = self._each(book_id, need, find_kind)
+        line = [
+            t
+            for t in todo
+            if (k := pictures.kind_of(book_id, t[0].id)) is not None
+            and k["line_art"]
+            and (fresh or pictures.vector_of(book_id, t[0].id) is None)
+        ]
+        with self.queued_ahead([pictures.vector_call(book_id, f.id) for f, _, _ in line], batch=True):
+            errors += self._each(book_id, line, draw)
+        if errors:
+            self._progress(
+                book_id, error=f"{len(errors)} of {len(need) + len(line)} pictures could not be done: {errors[0]}"
+            )
+
     def stage_export(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
         export.write_all(book_id, lambda d, t: self._progress(book_id, done=d, total=t))
 
@@ -1237,6 +1286,8 @@ def resume_from(stage: str) -> tuple[str, ...]:
     """The stages left to do for a book a stop left in `stage`. The rebuild is never begun by this: only finished."""
     if stage == "rebuild":
         return ("rebuild", "export")
+    if stage == "pictures":  # what was answered is kept beside each picture, so the stage picks up where it stopped
+        return ("pictures",)
     return STAGES[STAGES.index(stage) :] if stage in STAGES else ("detect", "read")
 
 

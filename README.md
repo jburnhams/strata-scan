@@ -18,7 +18,7 @@ uv sync                                         # .venv from uv.lock (install uv
 uv run strata-scan doctor                       # check the environment
 uv run strata-scan add ~/books/punch.pdf --title "Punch and Judy"   # import, find pages, read, export
 uv run strata-scan books                        # every book and its state
-uv run strata-scan run 1 read export            # run stages again (import, detect, read, export)
+uv run strata-scan run 1 read export            # run stages again (import, detect, read, export; rebuild and pictures only when named)
 uv run strata-scan serve                        # the web app on http://127.0.0.1:8368/
 ```
 
@@ -27,6 +27,8 @@ Reading needs strata-models running with its `ocr` role (`STRATA_MODELS_URL`, de
 `strata-scan run BOOK rebuild export` (the Set in type button) sets every page of the book again into `book-rebuilt.pdf`, the finished PDF: text pages in matched type (a plain page of running text for about 0.6 cents, a page of display type or with pictures for about 5, and minutes of CPU), picture pages as their pictures cut onto clean paper (in colour where printed in colour), covers and photographs of the spine and edges whole and trimmed to the book (from the whole scan, off its backdrop), patterned endpapers whole, and any other leaf as what is written or stamped on it lifted onto white (`marks.py`: handwriting, a bookplate, a shelf mark; the paper, its stains and foxing taken out, using the book's paper colour from its text pages), or a true blank when there is nothing. No page is left as its scan. A page already made as it would be made now (a text page that passed, any other made this way) is kept, so a second run redoes only what failed or changed. Each text page is checked (`gate.py`: words kept, characters overlapping, ink against the scan, symbols drawn, type sizes); one that fails is set again with the lines the OCR missed put on their rows of ink (`rows.py`), then from another reader (docTR with Claude's text), each kept only if it passes, and a page that fails every route keeps its first setting and is listed on the Book screen as "Look at type". It is never part of a normal run.
 
 The Compare screen (`/books/ID/compare`, or `strata-scan compare BOOK` for the list) puts each page as scanned beside the same page in the finished PDF, as one page or as the book's spreads, side by side, one above the other, or laid over each other (swipe, fade or multiply, blink, difference, and an ink match that colours what only the scan or only the finished page has), and opens on the pages to look at: those the gate failed, whose ink agrees with the scan's under half over the whole page, that lost the scan's ink (a picture cut short or left out), or that are another shape (`compare.py`).
+
+The Pictures screen (`/books/ID/pictures`) lists every picture cut from the book with its kind (engraving, woodcut, halftone, photograph... and whether it is line art), as strata-models' `image-kind` role says, and lays each line-art picture over its SVG drawing from the `vectorise` role, in the same views as the Compare screen. Nothing is asked until the book's `pictures` stage runs ("Find kinds and redraw", or `uv run strata-scan run ID pictures`); the answers are kept beside each picture (`pictures.py`).
 
 For hot-reload frontend development, run `./strata-scan serve` in one terminal and `cd web && npm run dev` in another (Vite proxies `/api` to `127.0.0.1:8368`).
 
