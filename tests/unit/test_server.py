@@ -184,3 +184,18 @@ def test_main_serves_on_the_default_port(monkeypatch):
     monkeypatch.setattr(uvicorn, "run", lambda app, host, port, log_level: runs.append((host, port, log_level)))
     server_app.main(["--host", "127.0.0.1", "--port", "8368"])
     assert runs == [("127.0.0.1", 8368, "warning")]
+
+
+def test_a_link_into_a_data_folder_chosen_after_start_is_served(api, tmp_path, monkeypatch):
+    """The files route is registered once; a folder chosen later on the Settings screen is served without a restart."""
+    new = tmp_path / "moved"
+    (new / "books" / "1" / "previews").mkdir(parents=True)
+    pic = new / "books" / "1" / "previews" / "p.png"
+    Image.new("RGB", (20, 20)).save(pic)
+    monkeypatch.setenv("STRATASCAN_DATA", str(new))
+    from stratascan import settings
+
+    assert settings.data_dir() == str(new)
+    r = api.get(server_app.file_link(str(pic)))
+    assert r.status_code == 200
+    assert Image.open(io.BytesIO(r.content)).width == 20

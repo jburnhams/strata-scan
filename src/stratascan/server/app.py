@@ -136,6 +136,17 @@ def links() -> Links:
     return _links[root]
 
 
+class _CurrentLinks(Links):
+    """The files route's signer: checks each request against the data folder as it is now, so a folder chosen on the
+    Settings screen is served at once (the route is registered once, at start)."""
+
+    def __init__(self) -> None:
+        super().__init__(".")
+
+    def check(self, signature: str, path: str) -> str | None:
+        return links().check(signature, path)
+
+
 def file_link(full: str) -> str:
     """The signed link to a file under the data folder, with its time so a file drawn again is fetched again."""
     rel = os.path.relpath(full, settings.data_dir()).replace(os.sep, "/")
@@ -633,7 +644,7 @@ def create_app(runner: pipeline.Runner | None = None, migrate: bool = True) -> F
             raise HTTPException(404, "the picture has not been cut out yet")
         return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
-    web.add_files(app, links())  # the thumbnails' signed links (page_json, figure_json): from disk, no database
+    web.add_files(app, _CurrentLinks())  # the thumbnails' signed links (page_json, figure_json): from disk, no database
     web.add_web(app, STATIC, LANDING)
     return app
 
