@@ -5,12 +5,12 @@ Newest first, grouped by day. One entry per change, in the same commit or PR as 
 ## 2026-11-28
 
 **The book's thumbnails by signed link, with no database (branch `claude/project-thread-vxhse0`)**
-strata-python's next release (PR #97) bounds every Postgres pool and adds signed file links (`strata_python.links`, `web.add_files`), after the reels People tab ran the shared server out of connections by loading hundreds of pictures through routes that looked each one up. Jonathan asked for every app on the shared database to take the same pool and links. The book screen's page and picture grids were that pattern: one database lookup per thumbnail. The pipeline's stages already open a short session for each read and write and hold none across OCR or the models, so they needed no change.
+strata-python 0.2.28 (PR #97) bounds every Postgres pool and adds signed file links (`strata_python.links`, `web.add_files`), after the reels People tab ran the shared server out of connections by loading hundreds of pictures through routes that looked each one up. Jonathan asked for every app on the shared database to take the same pool and links. The book screen's page and picture grids were that pattern: one database lookup per thumbnail. The pipeline's stages already open a short session for each read and write and hold none across OCR or the models, so they needed no change.
 - `src/stratascan/server/app.py`: **new** `links()` and `file_link()`; each page in a listing carries `thumb`, and each picture in the book's list carries `image`, a signed link with the file's time (`?v=`), because a page drawn again keeps its file name; `web.add_files` serves them from disk.
 - `web/src/api.ts`, `web/src/screens/BookScreen.tsx`: the grids use `thumb` and `image`; `paths.figureImage` is gone (the server route stays, for one picture at a time).
 - `web/src/mocks/fixtures.ts`, `handlers.ts`: the fixtures carry the links and the handlers answer them, with the same pictures as before.
 - `tests/unit/test_server.py`: the links are served with the database out of reach, and one page's signature does not open another page.
-- `pyproject.toml`, `uv.lock`: strata-python from PR #97's commit through `[tool.uv.sources]` until 0.2.28 is on PyPI.
+- `pyproject.toml`, `uv.lock`: strata-python `>=0.2.28` from PyPI (locked at 0.2.29), the release with PR #97.
 
 **A picture's colour judged against what is printed, not the whole picture (branch `colour-marks`)**
 The 1828 book's endpaper came out grey in its fourth version: its red bookplate is a small part of the lifted marks' picture (white round handwriting), under `COLOURED` of it.
