@@ -57,6 +57,10 @@ const kinds: Kind[] = [
   'blank', 'text', 'blank', 'blank', 'blank', 'blank', 'blank', 'text', 'picture', 'cover',
 ]
 
+/** The signed links the server gives (server/app.py `file_link`); the handlers answer them by path, not signature. */
+export const thumbLink = (pageId: number) => `/api/files/sig/books/1/previews/thumb-${pageId}.jpg?v=1`
+export const figureLink = (figureId: number) => `/api/files/sig/books/1/figures/${figureId}.png?v=1`
+
 /** The 1874 book's pages, in reading order: ids 101 to 144. Pages 14 to 33 carry their printed number as the label. */
 export const wardPages: PageSummary[] = kinds.map((kind, i) => {
   const position = i + 1
@@ -80,6 +84,7 @@ export const wardPages: PageSummary[] = kinds.map((kind, i) => {
     figures: kind === 'picture' || kind === 'cover' ? 1 : 0,
     error: null,
     gate: null,
+    thumb: thumbLink(100 + position),
   }
 })
 
@@ -146,9 +151,9 @@ export function pageDetail(p: PageSummary): PageDetail {
 
 /** Every picture in the 1874 book. */
 export const wardFigures: BookFigure[] = [
-  ...wardPages.filter(p => p.figures).map(p => ({ id: p.position, page_id: p.id, x: 300, y: 420, w: 2060, h: 3020, caption: null, hand: false, page_position: p.position, page_label: p.label })),
+  ...wardPages.filter(p => p.figures).map(p => ({ id: p.position, page_id: p.id, x: 300, y: 420, w: 2060, h: 3020, caption: null, hand: false, page_position: p.position, page_label: p.label, image: figureLink(p.position) })),
   // one drawn by hand, wide, with its caption typed
-  { id: 50, page_id: 122, x: 480, y: 2400, w: 1800, h: 900, caption: 'Punch and the Constable', hand: true, page_position: 22, page_label: '12' },
+  { id: 50, page_id: 122, x: 480, y: 2400, w: 1800, h: 900, caption: 'Punch and the Constable', hand: true, page_position: 22, page_label: '12', image: figureLink(50) },
 ]
 
 export const GB = 1e9

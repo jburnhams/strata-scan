@@ -39,6 +39,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from strata_python import web
+from strata_python.links import Links
 
 from stratascan import __version__, compare, export, files, geometry, pipeline, settings, sources, store, system
 from stratascan.db.models import Book, Figure, Page, Scan
@@ -120,6 +121,31 @@ def book_json(b: Book, counts: dict[str, int] | None = None) -> dict[str, Any]:
     }
 
 
+# Thumbnails reach the page by signed links (strata_python.links), served from disk with no database: the book's
+# page and picture grids show hundreds at once, and a route that looked each one up held a connection of the shared
+# Postgres per picture (the reels People tab ran it out of connections that way, 2026-11-28). A page is drawn again
+# under the same file name, so the link carries the file's time (`?v=`) and a new drawing is a new address.
+_links: dict[str, Links] = {}
+
+
+def links() -> Links:
+    """The signer for files under the data folder (its key in `<data_dir>/links.key`), one per data folder."""
+    root = settings.data_dir()
+    if root not in _links:
+        _links[root] = Links(root)
+    return _links[root]
+
+
+def file_link(full: str) -> str:
+    """The signed link to a file under the data folder, with its time so a file drawn again is fetched again."""
+    rel = os.path.relpath(full, settings.data_dir()).replace(os.sep, "/")
+    try:
+        v = os.stat(full).st_mtime_ns
+    except OSError:
+        v = 0  # not drawn yet: the link answers 404 until it is, and the next listing gives the new time
+    return f"{links().url(rel)}?v={v}"
+
+
 def page_json(p: Page, figures: int = 0) -> dict[str, Any]:
     return {
         "id": p.id,
@@ -141,6 +167,7 @@ def page_json(p: Page, figures: int = 0) -> dict[str, Any]:
         "error": p.error,
         # the rebuilt page's checks (gate.py); null until it is set in type, and again after its text or reading changes (the file goes)
         "gate": gate_json(p),
+        "thumb": file_link(files.preview(p.book_id, "thumb", p.id)),
     }
 
 
@@ -165,7 +192,11 @@ def figure_json(f: Figure, p: Page | None = None) -> dict[str, Any]:
         "hand": f.hand,
     }
     if p is not None:
-        out |= {"page_position": p.position, "page_label": p.label}
+        out |= {
+            "page_position": p.position,
+            "page_label": p.label,
+            "image": file_link(files.figure_png(p.book_id, f.id)),
+        }
     return out
 
 
@@ -602,6 +633,7 @@ def create_app(runner: pipeline.Runner | None = None, migrate: bool = True) -> F
             raise HTTPException(404, "the picture has not been cut out yet")
         return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
+    web.add_files(app, links())  # the thumbnails' signed links (page_json, figure_json): from disk, no database
     web.add_web(app, STATIC, LANDING)
     return app
 
