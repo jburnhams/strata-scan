@@ -7,7 +7,8 @@ Newest first, grouped by day. One entry per change, in the same commit or PR as 
 **A picture's colour judged against what is printed, not the whole picture (branch `colour-marks`)**
 The 1828 book's endpaper came out grey in its fourth version: its red bookplate is a small part of the lifted marks' picture (white round handwriting), under `COLOURED` of it.
 - `layout.py` `has_colour`: the share of coloured pixels among the printed ones (not white), `COLOURED` 5 %: the bookplate keeps its red; an engraving on browned paper stays grey.
-- `tests/unit/test_layout.py`.
+- `pipeline.py` `rebuild_picture`: a dark page (the book photographed) is cut to the book from its scan only when it is a cover or its scan is more than the page (`whole_scan`): the third book's page 116, a dark full-page photograph in a book scanned with no bed, was cut to the puppet in it, its dark edge taken for a backdrop.
+- `tests/unit/test_layout.py`, `test_pipeline.py`.
 
 **A compare screen: each page as scanned against the same page in the finished PDF, and the pages to look at (branch `claude/project-thread-4o23es`)**
 Jonathan: a view of the original and the processed PDF at the same time, side by side page by page, above and below, as double-page spreads, and laid over each other with blend, difference, swipe and match options; strata-react's components made or changed for it; and per-page quality and match measures so only the bad pages need be looked at. The rebuild's quality gate (`gate.py`, worked on in another branch) is read, not changed or repeated: its verdict is one of the page's faults, and the new measures cover what it does not (the whole page, the pictures, pages that are not text).
