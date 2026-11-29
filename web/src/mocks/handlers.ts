@@ -7,8 +7,8 @@
 // state: `server.use(booksError)` in a test, `msw.use(booksError)` in a story's beforeEach,
 // `states: { error: [booksError] }` in the visual config.
 import { delay, http, HttpResponse } from 'msw'
-import { paths, type Book, type Figure, type PageDetail, type PageMatch, type PageSummary, type Settings, type Stage } from '../api'
-import { collier, defaultSettings, initialBooks, page14, page9, pageDetail, wardMatches, systemNearlyFull as nearlyFull, systemNoModels as noModels, systemStatus, thumbLink, ward, wardFigures, wardPages } from './fixtures'
+import { paths, type Book, type Figure, type PageDetail, type PageMatch, type PageSummary, type PictureMatch, type Settings, type Stage } from '../api'
+import { collier, defaultSettings, initialBooks, page14, page9, pageDetail, wardMatches, systemNearlyFull as nearlyFull, systemNoModels as noModels, systemStatus, thumbLink, ward, wardFigures, wardPages, wardPictures } from './fixtures'
 import { coverPage, picturePage, textPage } from './images'
 
 /** What the mock server holds. Writes change it, so a test can add a book and see it listed. */
@@ -18,6 +18,7 @@ export const mock = {
   pages: [...wardPages] as PageSummary[],
   details: { 109: page9, 114: page14 } as Record<number, PageDetail>,
   matches: [...wardMatches] as PageMatch[],
+  pictures: [...wardPictures] as PictureMatch[],
 }
 
 /** Back to the healthy state: call between tests and stories. */
@@ -27,6 +28,7 @@ export function resetMock() {
   mock.pages = [...wardPages]
   mock.details = { 109: page9, 114: page14 }
   mock.matches = [...wardMatches]
+  mock.pictures = [...wardPictures]
 }
 
 // Matched as paths, so they answer whatever origin and base the app runs under.
@@ -107,6 +109,10 @@ export const handlers = [
   // a spread is one picture of its pages: the mock answers with the first page's
   http.get(at('/api/books/:id/spread'), ({ request }) => pagePicture(Number(new URL(request.url).searchParams.get('pages')?.split(',')[0]))),
   http.get(at('/api/books/:id/figures'), ({ params }) => HttpResponse.json(Number(params.id) === ward.id ? wardFigures : [])),
+  http.get(at('/api/books/:id/pictures'), ({ params }) => (findBook(Number(params.id)) ? HttpResponse.json(Number(params.id) === ward.id ? mock.pictures : []) : refused(`there is no book ${params.id}`, 404))),
+  // a picture and its drawing: the mock answers both with the engraving, so every Compare view has two pictures that line up
+  http.get(at('/api/figures/:id/image'), () => jpeg(picturePage)),
+  http.get(at('/api/figures/:id/vector'), ({ params }) => (mock.pictures.find(p => p.figure_id === Number(params.id))?.vector ? jpeg(picturePage) : refused('the picture has not been redrawn', 404))),
 
   http.get(at('/api/pages/:id'), ({ params }) => {
     const d = detail(Number(params.id))
@@ -179,6 +185,10 @@ export const compareError = http.get(at('/api/books/:id/compare'), down)
 /** Every finished page matches its scan. */
 export const compareAllGood = http.get(at('/api/books/:id/compare'), () => HttpResponse.json(wardMatches.map(m => ({ ...m, finished: true, match: m.match ?? { ink: 0.9, ink_scan: 0.06, ink_finished: 0.06, shape: 0 }, look: false, why: [] }))))
 export const runFails = http.post(at('/api/books/:id/run'), down)
+export const picturesLoading = http.get(at('/api/books/:id/pictures'), () => delay('infinite'))
+export const picturesError = http.get(at('/api/books/:id/pictures'), down)
+export const picturesNotAsked = http.get(at('/api/books/:id/pictures'), () => HttpResponse.json(wardPictures.map(p => ({ ...p, kind: null, vector: null, look: false, why: [] }))))
+export const picturesAllGood = http.get(at('/api/books/:id/pictures'), () => HttpResponse.json(wardPictures.map(p => ({ ...p, look: false, why: [] }))))
 
 export const pageLoading = http.get(at('/api/pages/:id'), () => delay('infinite'))
 export const pageError = http.get(at('/api/pages/:id'), down)

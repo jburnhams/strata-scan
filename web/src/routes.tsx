@@ -11,6 +11,7 @@ import { BooksScreen } from './screens/BooksScreen'
 import { BookScreen } from './screens/BookScreen'
 import { CompareScreen } from './screens/CompareScreen'
 import { PageScreen } from './screens/PageScreen'
+import { PicturesScreen } from './screens/PicturesScreen'
 import { SystemScreen } from './screens/SystemScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { NotFoundScreen } from './screens/NotFoundScreen'
@@ -22,6 +23,7 @@ export const routes: RouteObject[] = [
       { index: true, element: <BooksScreen /> },
       { path: 'books/:bookId', element: <BookScreen /> },
       { path: 'books/:bookId/compare', element: <CompareScreen /> },
+      { path: 'books/:bookId/pictures', element: <PicturesScreen /> },
       { path: 'pages/:pageId', element: <PageScreen /> },
       { path: 'system', element: <SystemScreen /> },
       { path: 'settings', element: <SettingsScreen /> },

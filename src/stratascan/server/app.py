@@ -17,19 +17,21 @@ stop left mid-stage. API (JSON unless it is a picture or a file):
     GET    /api/books/{id}/files/{name}                              book.md, book.txt, book.pdf, book-rebuilt.pdf, book.zip
     GET    /api/books/{id}/compare                                   each page's scan against its finished page: agreement, faults (compare.py)
     GET    /api/books/{id}/spread?pages=&side=scan|finished          two pages side by side as one picture, for comparing spreads
+    GET    /api/books/{id}/pictures                                  each picture's kind and, for line art, its drawing's agreement (pictures.py)
     GET    /api/pages/{id}                                           a page with its scan, OCR lines and pictures
     PATCH  /api/pages/{id} {angle?, crop?, kind?, label?, text?}     a new turn or cut is hand work: the page is drawn and read again
     PUT    /api/scans/{id}/pages {pages: [{side, angle, crop}]}      the scan's pages set by hand (one page, or a spread's two)
     PUT    /api/pages/{id}/figures {figures: [{x, y, w, h, caption?}]}
     GET    /api/scans/{id}/image?angle=     /api/pages/{id}/image?size=thumb|preview|full     /api/figures/{id}/image
     GET    /api/pages/{id}/finished                                  the finished page drawn as wide as the page's preview
+    GET    /api/figures/{id}/vector     /api/figures/{id}/vector.svg     the picture's drawing, drawn at its size (PNG), and the SVG itself
 
 Every other path serves the web app, so a reload or a shared link opens that screen."""
 
 import os
 import shutil
 import uuid
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, cast
 
@@ -41,7 +43,19 @@ from sqlalchemy import func, select
 from strata_python import web
 from strata_python.links import Links
 
-from stratascan import __version__, compare, export, files, geometry, pipeline, settings, sources, store, system
+from stratascan import (
+    __version__,
+    compare,
+    export,
+    files,
+    geometry,
+    pictures,
+    pipeline,
+    settings,
+    sources,
+    store,
+    system,
+)
 from stratascan.db.models import Book, Figure, Page, Scan
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -408,6 +422,13 @@ def create_app(runner: pipeline.Runner | None = None, migrate: bool = True) -> F
             )
         return jpeg(compare.spread(cast("str", pics[0]), pics[1] if len(pics) > 1 else None))
 
+    @app.get("/api/books/{book_id}/pictures")
+    def get_pictures(book_id: int) -> list[dict[str, Any]]:
+        """Every picture in reading order with its kind and, for line art, its drawing and how well the drawing agrees with it (pictures.py).
+        Nothing is asked here: stage `pictures` asks strata-models (POST /api/books/{id}/run {stages: ["pictures"]})."""
+        get_or_404(Book, book_id, "book")
+        return pictures.book_records(book_id)
+
     @app.get("/api/books/{book_id}/figures")
     def get_book_figures(book_id: int) -> list[dict[str, Any]]:
         get_or_404(Book, book_id, "book")
@@ -643,6 +664,32 @@ def create_app(runner: pipeline.Runner | None = None, migrate: bool = True) -> F
         if not os.path.isfile(path):
             raise HTTPException(404, "the picture has not been cut out yet")
         return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    def figure_file(figure_id: int, path_of: Callable[[int, int], str], missing: str) -> str:
+        f: Figure = get_or_404(Figure, figure_id, "picture")
+        p: Page = get_or_404(Page, f.page_id, "page")
+        if pictures.vector_of(p.book_id, f.id) is None:
+            raise HTTPException(404, missing)
+        return path_of(p.book_id, f.id)
+
+    @app.get("/api/figures/{figure_id}/vector")
+    def figure_vector(figure_id: int) -> FileResponse:
+        """The picture's drawing (its SVG drawn at the picture's size by strata-models), to lay over the picture."""
+        f = figure_file(
+            figure_id,
+            pictures.drawn_file,
+            "the picture has not been redrawn: it is not line art, or stage pictures has not run",
+        )
+        return FileResponse(f, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/figures/{figure_id}/vector.svg")
+    def figure_svg(figure_id: int) -> FileResponse:
+        f = figure_file(
+            figure_id,
+            pictures.svg_file,
+            "the picture has not been redrawn: it is not line art, or stage pictures has not run",
+        )
+        return FileResponse(f, media_type="image/svg+xml", headers={"Cache-Control": "no-cache"})
 
     web.add_files(app, _CurrentLinks())  # the thumbnails' signed links (page_json, figure_json): from disk, no database
     web.add_web(app, STATIC, LANDING)
