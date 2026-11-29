@@ -12,6 +12,7 @@
 // in Compare's one legend. Undo is the drawing's own history (each mark, each note, each removal is a step), as a removal inside a
 // document is a step there and not an UndoBar message.
 import * as React from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Highlighter, Trash2, Undo2 } from 'lucide-react'
 import {
   Button,
@@ -70,7 +71,16 @@ function Marking({ subject, id, initial, what, extraShortcuts = [], ...props }: 
   const state = useDrawing({ initial: () => initial ?? emptyDrawing(1, 1) })
   const [marking, setMarking] = React.useState(false)
   const [note, setNote] = React.useState<string | null>(null)
-  const save = useAutoSave({ value: state.drawing, equals: sameMarks, save: d => api.saveFeedback(subject, id, d) })
+  const queryClient = useQueryClient()
+  // The saved document goes into the cache: coming back to this page or picture while its read is still fresh would otherwise start from
+  // the marks as first read, and the next save (the whole document) would drop the ones made since (Codex review of #30).
+  const save = useAutoSave({
+    value: state.drawing,
+    equals: sameMarks,
+    save: async d => {
+      queryClient.setQueryData(keys.feedback(subject, id), await api.saveFeedback(subject, id, d))
+    },
+  })
   useLeaveGuard(save.state.status !== 'saved')
   const { history } = state
   const brush = feedbackMarker(state.drawing.width / 1000)
@@ -111,7 +121,7 @@ function Marking({ subject, id, initial, what, extraShortcuts = [], ...props }: 
               {strokes.map((s, i) => (
                 <li key={s.id} className="flex flex-wrap items-baseline gap-2 type-body-sm">
                   <span className="font-medium tabular-nums">Mark {i + 1}</span>
-                  <span className={s.note ? '' : 'text-muted-foreground'}>{s.note ?? 'No note'}</span>
+                  <span className={s.note ? '' : 'text-muted-foreground'}>{s.note || 'No note'}</span>
                   <Button size="sm" variant="ghost" onPress={() => setNote(s.id)}>
                     {s.note ? `Edit note on mark ${i + 1}` : `Add a note to mark ${i + 1}`}
                   </Button>

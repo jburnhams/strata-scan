@@ -85,6 +85,21 @@ describe('Marking issues on the Compare screen', () => {
     await waitFor(() => expect(mock.feedback['page-107']?.strokes.map(s => s.note)).toEqual(['A stain']), { timeout: 4000 })
   })
 
+  it('keeps a saved mark on stepping to the next page and back while the first read is still fresh', async () => {
+    const { user } = openApp('/books/1/compare')
+    await loaded('Page 7 as scanned')
+    await user.keyboard('m')
+    drag(await screen.findByRole('group', { name: 'Marks on Page 7' }), [[50, 100], [200, 100]])
+    await user.type(await screen.findByRole('textbox', { name: 'What is wrong here?' }), 'Kept')
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(document.querySelector('[data-status]')).toHaveAttribute('data-status', 'saved'), { timeout: 4000 })
+    await user.keyboard('n')
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Page 7 as scanned' })).not.toBeInTheDocument())
+    await user.keyboard('p')
+    await loaded('Page 7 as scanned')
+    expect(within(await screen.findByRole('list', { name: 'Marks on Page 7' })).getByText('Kept')).toBeInTheDocument()
+  })
+
   it('marks one page at a time: a spread is compared but not marked', async () => {
     openApp('/books/1/compare?show=all&layout=spread&page=116')
     expect(await screen.findByText('Marks are made on one page at a time: choose Page to mark this one.')).toBeInTheDocument()
