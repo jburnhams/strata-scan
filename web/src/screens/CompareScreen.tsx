@@ -15,7 +15,6 @@
 // beside Compare's own keys, in one legend.
 import { useParams } from 'react-router'
 import {
-  Compare,
   DataTable,
   DataView,
   EmptyState,
@@ -35,6 +34,7 @@ import {
   type CompareMode,
 } from 'strata-react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { MarkedCompare } from './Marking'
 import { api, keys, pageName, paths, withBase, type PageMatch } from '../api'
 
 const MODES: CompareMode[] = ['side', 'stack', 'swipe', 'fade', 'blink', 'difference', 'match']
@@ -120,8 +120,13 @@ function Comparing({ book, rows }: { book: number; rows: PageMatch[] }) {
 
       {view ? (
         <>
-          <Compare
+          <MarkedCompare
             key={layout}
+            subject="page"
+            id={view[0].page_id}
+            what={view.map(named).join(' and ')}
+            enabled={view.length === 1}
+            disabledReason="Marks are made on one page at a time: choose Page to mark this one."
             label={`${view.map(named).join(' and ')}, scan and finished`}
             blind={false}
             missing={view.some(r => !r.finished) ? 'Not set in type yet' : 'Picture not drawn yet'}

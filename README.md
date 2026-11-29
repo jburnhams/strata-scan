@@ -30,6 +30,8 @@ The Compare screen (`/books/ID/compare`, or `strata-scan compare BOOK` for the l
 
 The Pictures screen (`/books/ID/pictures`) lists every picture cut from the book with its kind (engraving, woodcut, halftone, photograph... and whether it is line art), as strata-models' `image-kind` role says, and lays each line-art picture over its SVG drawing from the `vectorise` role, in the same views as the Compare screen. Nothing is asked until the book's `pictures` stage runs ("Find kinds and redraw", or `uv run strata-scan run ID pictures`); the answers are kept beside each picture (`pictures.py`).
 
+On both screens a person can mark what is wrong: **Mark issues** (or M) turns on a thick, half see-through bright marker, each mark opens a box to say what is wrong (optional), Undo (or U) takes back the last mark, note or removal, and the marks are listed under the pictures to write a note later or remove one. Marks are vectors (strata-react's drawing tools) kept with the page or picture (`feedback.py`), a moment after the last change; one page at a time, so a spread is compared but not marked. `strata-scan feedback BOOK` (or `GET /api/books/ID/feedback`) lists every mark: the page or picture, where it is as shares of it, and its note.
+
 For hot-reload frontend development, run `./strata-scan serve` in one terminal and `cd web && npm run dev` in another (Vite proxies `/api` to `127.0.0.1:8368`).
 
 ## Documentation

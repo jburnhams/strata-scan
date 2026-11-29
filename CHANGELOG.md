@@ -2,6 +2,20 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-11-29
+
+**Mark what is wrong on a compared page or picture, with a note for each mark (branch `claude/project-thread-wt9bqt`)**
+Jonathan: "on the compare views (pages and images) allow a user to give feedback by highlighting areas with issues", with general drawing tools in strata-react that keep structured vector data and full history (its Drawing release), and here only "a preset semitransparent thick marker in bright strong colour ... with undo button", each mark opening a text box to say what is wrong. Built on the Pictures screen of the branch `pictures-kind-vectorise` (PR #29).
+- **new** `src/stratascan/feedback.py`: a page's or picture's marks, as strata-react's `Drawing` (the picture's size, each stroke's brush, points and note), checked (`DrawingIn`), kept one per page or picture and removed with the last mark; `marks_of` gives each mark's box as shares of the picture and its note, `summary` every marked page and picture of a book in reading order.
+- `src/stratascan/db/models.py`: **new** `Feedback` (book, page or picture, the drawing as JSON; cascades with its page or picture); **new** migration `migrations/20261129_5ef8e72ffebe_feedback_marks.py`.
+- `src/stratascan/server/app.py`: **new** `GET|PUT /api/pages/{id}/feedback`, `GET|PUT /api/figures/{id}/feedback`, `GET /api/books/{id}/feedback`.
+- `src/stratascan/cli.py`: **new** `strata-scan feedback BOOK [--json]`: every mark, where it is and its note.
+- **new** `web/src/screens/Marking.tsx` (`MarkedCompare`): Compare with the marks over both pictures in every view; "Mark issues" (M) turns the marker on (off, the pictures pan and zoom as before); a new mark opens "What is wrong here?" (optional); Undo (U) takes back marks, notes and removals; the marks are listed under the pictures to add or edit a note or remove one; saved a moment after the last change with `SaveStatus`. The pictures show while the marks load; a spread is compared but not marked (one page at a time).
+- `web/src/screens/CompareScreen.tsx`, `PicturesScreen.tsx`: their Compare is a `MarkedCompare` (subject `page` or `figure`).
+- `web/src/api.ts`, `web/src/mocks/handlers.ts`: the feedback endpoints, their mock (`mock.feedback`) and states `pageMarked`, `pictureMarked`, `feedbackError`, `feedbackSaveFails`.
+- Tests: **new** `tests/unit/test_feedback.py` (7; `feedback.py` at 100%), **new** `web/tests/integration/Marking.test.tsx` (8). Stories: `Screens/Compare` and `Screens/Pictures` gain `Marked`.
+- `README.md`, `AGENTS.md`, `tests/unit/README.md`.
+
 ## 2026-11-28
 
 **A Pictures screen: each picture's kind, and the line art against its SVG drawing (branch `pictures-kind-vectorise`)**

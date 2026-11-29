@@ -105,6 +105,27 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_feedback(args: argparse.Namespace) -> int:
+    from stratascan import feedback
+
+    with store.session() as s:
+        if s.get(Book, args.book) is None:
+            sys.exit(f"there is no book {args.book} (./strata-scan books lists them)")
+    rows = feedback.summary(args.book)
+    if args.json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    for r in rows:
+        name = f"page {r['position']}" + (f" ({r['label']})" if r["label"] else "")
+        if r["subject"] == "figure":
+            name += f", picture {r['figure_id']}"
+        for m in r["marks"]:
+            x, y, w, h = (round(100 * v) for v in m["box"])
+            print(f"  {name[:40]:40} at {x}%,{y}% size {w}%x{h}%  {m['note'] or '(no note)'}")
+    print(f"{sum(len(r['marks']) for r in rows)} marks on {len(rows)} pages and pictures")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="strata-scan")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -148,6 +169,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     c.add_argument("--all", action="store_true", help="every page, not only those to look at")
     c.add_argument("--json", action="store_true")
     c.set_defaults(fn=cmd_compare)
+    f = sub.add_parser(
+        "feedback", help="list the marks a person made on the Compare and Pictures screens, with their notes"
+    )
+    f.add_argument("book", type=int)
+    f.add_argument("--json", action="store_true")
+    f.set_defaults(fn=cmd_feedback)
     shared.add_set(sub, settings.SETTINGS)
     shared.add_serve(sub, run_server, default_port=8368)
     ns = p.parse_args(argv)

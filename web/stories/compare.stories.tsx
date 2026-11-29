@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { compareAllGood, compareError, compareLoading } from '../src/mocks/handlers'
+import { compareAllGood, compareError, compareLoading, pageMarked } from '../src/mocks/handlers'
 import { AppAt } from './app-at'
 
 const meta = {
@@ -16,6 +16,8 @@ export const ToLookAt: Story = {}
 export const SpreadsAboveAndBelow: Story = { render: () => <AppAt route="/books/1/compare?show=all&layout=spread&mode=stack&page=116" /> }
 /** The scan laid over the finished page with a swipe. */
 export const Swipe: Story = { render: () => <AppAt route="/books/1/compare?mode=swipe" /> }
+/** Two marks already made on the page, one with its note: drawn over both pictures and listed under them. */
+export const Marked: Story = { beforeEach: ({ msw }) => msw.use(pageMarked) }
 /** Every finished page matches its scan: nothing to look at, so every page is listed. */
 export const AllMatch: Story = { beforeEach: ({ msw }) => msw.use(compareAllGood) }
 export const Loading: Story = { beforeEach: ({ msw }) => msw.use(compareLoading) }

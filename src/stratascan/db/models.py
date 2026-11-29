@@ -96,3 +96,24 @@ class Figure(Base):
     h: Mapped[int]
     caption: Mapped[str | None] = mapped_column(default=None)
     hand: Mapped[bool] = mapped_column(default=False, server_default=sa.false())
+
+
+class Feedback(Base):
+    """A person's marks on one page or one picture, from the Compare and Pictures screens: a drawing (strata-react's `Drawing`, as JSON: its
+    coordinate space, then each stroke's brush, points and note) over the picture that was compared. One row per page or per picture, made on
+    the first mark and removed when the last is; it goes with its page or picture, as a page found again by hand is a new page."""
+
+    __tablename__ = "feedback"
+    __table_args__ = (
+        sa.CheckConstraint("(page_id IS NULL) <> (figure_id IS NULL)", name="one_subject"),
+        sa.UniqueConstraint("page_id"),
+        sa.UniqueConstraint("figure_id"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True, init=False)
+    book_id: Mapped[int] = mapped_column(ForeignKey("books.id", ondelete="CASCADE"), index=True)
+    drawing: Mapped[dict[str, Any]] = mapped_column(sa.JSON)
+    page_id: Mapped[int | None] = mapped_column(ForeignKey("pages.id", ondelete="CASCADE"), default=None)
+    figure_id: Mapped[int | None] = mapped_column(ForeignKey("figures.id", ondelete="CASCADE"), default=None)
+    updated_at: Mapped[datetime] = mapped_column(
+        server_default=func.current_timestamp(), onupdate=func.current_timestamp(), init=False
+    )

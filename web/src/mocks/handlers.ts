@@ -7,6 +7,7 @@
 // state: `server.use(booksError)` in a test, `msw.use(booksError)` in a story's beforeEach,
 // `states: { error: [booksError] }` in the visual config.
 import { delay, http, HttpResponse } from 'msw'
+import type { Drawing } from 'strata-react'
 import { paths, type Book, type Figure, type PageDetail, type PageMatch, type PageSummary, type PictureMatch, type Settings, type Stage } from '../api'
 import { collier, defaultSettings, initialBooks, page14, page9, pageDetail, wardMatches, systemNearlyFull as nearlyFull, systemNoModels as noModels, systemStatus, thumbLink, ward, wardFigures, wardPages, wardPictures } from './fixtures'
 import { coverPage, picturePage, textPage } from './images'
@@ -19,6 +20,8 @@ export const mock = {
   details: { 109: page9, 114: page14 } as Record<number, PageDetail>,
   matches: [...wardMatches] as PageMatch[],
   pictures: [...wardPictures] as PictureMatch[],
+  /** Marks by `page-<id>` or `figure-<id>`, as feedback.py keeps them. */
+  feedback: {} as Record<string, Drawing>,
 }
 
 /** Back to the healthy state: call between tests and stories. */
@@ -29,6 +32,7 @@ export function resetMock() {
   mock.details = { 109: page9, 114: page14 }
   mock.matches = [...wardMatches]
   mock.pictures = [...wardPictures]
+  mock.feedback = {}
 }
 
 // Matched as paths, so they answer whatever origin and base the app runs under.
@@ -158,6 +162,20 @@ export const handlers = [
   // the signed links of page_json and figure_json, answered by their path
   http.get(at('/api/files/:sig/books/:book/previews/:name'), ({ params }) => pagePicture(Number(String(params.name).replace(/\D/g, '')))),
   http.get(at('/api/files/:sig/books/:book/figures/:name'), () => jpeg(picturePage)),
+  ...(['page', 'figure'] as const).flatMap(subject => {
+    const route = at(`/api/${subject === 'page' ? 'pages' : 'figures'}/:id/feedback`)
+    const known = (id: number) => (subject === 'page' ? mock.pages.some(p => p.id === id) : mock.pictures.some(p => p.figure_id === id))
+    return [
+      http.get(route, ({ params }) => (known(Number(params.id)) ? HttpResponse.json({ drawing: mock.feedback[`${subject}-${params.id}`] ?? null }) : refused(`there is no ${subject} ${params.id}`, 404))),
+      http.put(route, async ({ params, request }) => {
+        const { drawing } = (await request.json()) as { drawing: Drawing }
+        const key = `${subject}-${params.id}`
+        if (drawing.strokes.length) mock.feedback[key] = drawing
+        else delete mock.feedback[key]
+        return HttpResponse.json({ drawing: drawing.strokes.length ? drawing : null })
+      }),
+    ]
+  }),
 ]
 
 function newBook(title: string, source: string): Book {
@@ -190,6 +208,19 @@ export const picturesError = http.get(at('/api/books/:id/pictures'), down)
 export const picturesNotAsked = http.get(at('/api/books/:id/pictures'), () => HttpResponse.json(wardPictures.map(p => ({ ...p, kind: null, vector: null, look: false, why: [] }))))
 export const picturesAllGood = http.get(at('/api/books/:id/pictures'), () => HttpResponse.json(wardPictures.map(p => ({ ...p, look: false, why: [] }))))
 
+/** Marks already made (two, one with a note), on whatever page or picture is asked about. */
+export const markedDrawing: Drawing = {
+  width: 1000,
+  height: 1414,
+  strokes: [
+    { id: 'm1', brush: { kind: 'marker', colour: '#ff1493', width: 24, opacity: 0.45, hardness: 1, nib: 'round', pressure: false }, points: [[180, 420], [520, 430], [820, 425]], note: 'This line is set in the wrong face' },
+    { id: 'm2', brush: { kind: 'marker', colour: '#ff1493', width: 24, opacity: 0.45, hardness: 1, nib: 'round', pressure: false }, points: [[160, 900], [160, 1100]] },
+  ],
+}
+export const pageMarked = http.get(at('/api/pages/:id/feedback'), () => HttpResponse.json({ drawing: markedDrawing }))
+export const pictureMarked = http.get(at('/api/figures/:id/feedback'), () => HttpResponse.json({ drawing: markedDrawing }))
+export const feedbackError = [http.get(at('/api/pages/:id/feedback'), down), http.get(at('/api/figures/:id/feedback'), down)]
+export const feedbackSaveFails = [http.put(at('/api/pages/:id/feedback'), down), http.put(at('/api/figures/:id/feedback'), down)]
 export const pageLoading = http.get(at('/api/pages/:id'), () => delay('infinite'))
 export const pageError = http.get(at('/api/pages/:id'), down)
 export const savePageFails = http.patch(at('/api/pages/:id'), down)

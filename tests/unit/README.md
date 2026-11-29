@@ -11,6 +11,7 @@ Fast and isolated: synthetic data and fakes; no external services, no network. `
 | `settings.py` | `test_settings.py` | 100% | done | home/data_dir/greeting defaults, overrides, save/load, corrupt JSON |
 | `greet.py` | `test_greet.py` | 100% | done | formatting, length limits, hypothesis properties, message persistence, ids never reused, cursor paging, removing one |
 | `system.py` | `test_system.py` | 100% | done | status snapshot, folder sizes (files that vanish mid-walk) |
+| `feedback.py` | `test_feedback.py` | 100% | done | drawings checked and cleaned, one per page or picture, removed with the last mark, marks as boxes in shares, the summary in reading order, cascade with the page, the API and the `feedback` command |
 | `pictures.py` | `test_pictures.py` | 97% | done | kinds and drawings kept and asked again only when the picture changes, stage `pictures` in bulk against `fake_models`, faults, the API |
 | `cli.py` | `test_cli.py` | 100% | done | doctor, hello, messages, set, serve delegation |
 | `server/app.py` | `test_server.py` | 100% | done | landing/static index, every page path with its relative `<base>`, health, system, settings, hello, messages (paged, remove one) endpoints |
