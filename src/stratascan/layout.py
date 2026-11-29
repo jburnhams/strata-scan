@@ -418,12 +418,22 @@ def _over(a: Sequence[float], b: Sequence[float]) -> float:
 
 def type_lines(context: str, type_boxes: Sequence[Sequence[float]], box: Sequence[float]) -> list[int]:
     """The numbered lines (from `context`) of a picture of type `box`: those that touch it and lie mostly (half their area or more) inside
-    the pictures of type together. A line by its centre missed a line of display type set across two pictures cut side by side (the
+    the pictures of type together, or that cover most of the picture (a word cut from a longer line). A line by its centre missed a line of display type set across two pictures cut side by side (the
     1874 book's page 29: "ANTIQUITIES AND CURIOSITIES", its centre in the gap between them), and both were pasted over it."""
     out: list[int] = []
     for n, b, _ in numbered_lines(context):
         area = (b[2] - b[0]) * (b[3] - b[1])
-        if area > 0 and _over(b, box) > 0 and sum(_over(b, t) for t in type_boxes) >= 0.5 * area:
+        own = (box[2] - box[0]) * (box[3] - box[1])
+        if (
+            area > 0
+            and _over(b, box) > 0
+            and (
+                sum(_over(b, t) for t in type_boxes) >= 0.5 * area
+                # or the picture is mostly this line: a word of display type cut from a longer line ("GOODS" of "TOYS AND FANCY GOODS",
+                # "Chemicals" of "Pure Drugs and Chemicals", the 1874 book's pages 35 and 36), which holds under half of it
+                or (own > 0 and _over(b, box) >= 0.5 * own)
+            )
+        ):
             out.append(n)
     return out
 

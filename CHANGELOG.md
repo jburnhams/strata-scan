@@ -4,6 +4,11 @@ Newest first, grouped by day. One entry per change, in the same commit or PR as 
 
 ## 2026-11-29
 
+**A word of display type cut from a longer line belongs to that line (branch `type-lines-short-pictures`)**
+After #33 was deployed and the 1874 book's pages 29, 35 and 36 set again: page 29 came out right (its "ANTIQUITIES AND CURIOSITIES" the scan's own lettering, kept as a picture, nothing doubled), but "GOODS" (page 35, cut from "TOYS AND FANCY GOODS") and "Chemicals" (page 36, from "Pure Drugs and Chemicals") were still drawn over their set lines: each holds under half of its line, so the line was not taken as its.
+- `src/stratascan/layout.py`: `type_lines` also takes a line that covers most (half or more) of the picture; set in type, the picture is not pasted over it; kept as a picture, the line is taken out and the picture widened to the whole line.
+- `tests/unit/test_layout.py`.
+
 **Type kept as its picture is cut at its own box; a text picture with one word read is type (branch `type-fallback-exact`)**
 After #32 was deployed and the 1874 book's pages 29, 35 and 36 set again: page 36 (the Helmbold advert) fell back to its picture, but the picture, grown to the ink around it as every picture is (`picture_box`), reached into lines set above it and doubled them, and its "Pure Drugs and Chemicals" strip, with one word read in it, was not taken for type at all; page 29's two pictures of display type were read as "MIQUE" and "AD LLRIOSEIL" and taken for pictures, so still pasted over the corrected line.
 - `src/stratascan/layout.py`: `keep_type_figures` marks the pictures it keeps `exact`, and `with_figure_pictures` cuts an exact picture at its box.

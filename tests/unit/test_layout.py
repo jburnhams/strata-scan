@@ -415,7 +415,12 @@ LEFT, RIGHT = [90, 90, 420, 170], [580, 90, 910, 170]
 def test_a_line_of_type_across_two_pictures_belongs_to_both():
     assert layout.type_lines(SPANNING, [LEFT, RIGHT], LEFT) == [1]
     assert layout.type_lines(SPANNING, [LEFT, RIGHT], RIGHT) == [1]
-    assert layout.type_lines(SPANNING, [LEFT], LEFT) == []  # one of the two alone holds under half of it
+    assert layout.type_lines(SPANNING, [LEFT], LEFT) == [
+        1
+    ]  # alone it holds under half of the line, but the line covers most of it
+    assert (
+        layout.type_lines(SPANNING, [[90, 90, 420, 400]], [90, 90, 420, 400]) == []
+    )  # a tall picture the line barely crosses
     figs = [{"box": LEFT, "kind": "figure"}, {"box": RIGHT, "kind": "figure"}]
     groups = {"blocks": [{"lines": [1, 2]}], "figures": figs}
     assert layout.set_type_figures(groups, SPANNING, [LEFT, RIGHT])["figures"] == []  # neither pasted over the set line
@@ -474,3 +479,15 @@ def test_a_picture_kept_for_its_type_is_cut_at_its_own_box(tmp_path):
     assert kept["figures"][0]["exact"] is True
     drawn = layout.with_figure_pictures(kept, png, str(tmp_path / "crops"), "")
     assert [round(v) for v in drawn["figures"][0]["box"]] == pic  # not grown up into the ink above
+
+
+def test_a_word_of_display_type_cut_from_a_longer_line_is_that_lines():
+    # the 1874 book's page 35: "GOODS" cut as a picture from "TOYS AND FANCY GOODS"; doubled in both modes
+    context = "1 b1 [100,300,900,380] TOYS AND FANCY GOODS\n2 b1 [100,600,900,640] Body"
+    goods = [700, 295, 905, 385]
+    assert layout.type_lines(context, [goods], goods) == [1]
+    groups = {"blocks": [{"lines": [1, 2]}], "figures": [{"box": goods, "kind": "figure"}]}
+    assert layout.set_type_figures(groups, context, [goods])["figures"] == []  # set in type: not pasted over its line
+    kept = layout.keep_type_figures(groups, context, [goods])
+    assert kept["blocks"] == [{"lines": [2]}]
+    assert kept["figures"][0]["box"] == [100, 295, 905, 385]  # kept: the whole line drawn from the scan
