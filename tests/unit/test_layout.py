@@ -426,7 +426,7 @@ def test_type_kept_as_pictures_is_not_set_under_them():
     groups = {"blocks": [{"lines": [1], "role": "heading"}, {"lines": [2]}], "figures": figs}
     kept = layout.keep_type_figures(groups, SPANNING, [LEFT, RIGHT])
     assert kept["blocks"] == [{"lines": [2]}]  # the heading's only line was the type: the block goes
-    assert kept["figures"] == figs
+    assert [f["box"] for f in kept["figures"]] == [[90, 90, 900, 170], [100, 90, 910, 170]]  # each holds the whole line
     assert layout.keep_type_figures(groups, SPANNING, []) == groups
 
 
@@ -444,3 +444,17 @@ def test_rebuild_page_keeps_the_type_as_pictures_when_asked(tmp_path):
     assert len(sent["figures"]) == 1
     layout.rebuild_page(png, ocr, str(tmp_path / "o.pdf"), 300, None, run, type_boxes=[LEFT, RIGHT])
     assert run.calls[-1][1]["groups"]["figures"] == []  # set in type: the picture is not pasted
+
+
+def test_a_picture_kept_for_its_type_is_widened_to_the_lines_taken_from_under_it():
+    # a line half inside the picture is its, and is not set: the picture must hold all of it (Codex on #32)
+    context = "1 b1 [100,100,900,160] GOLDEN HAIR FLUID AND MORE\n2 b1 [100,600,900,640] Body"
+    pic = [90, 90, 560, 170]
+    groups = {
+        "blocks": [{"lines": [1, 2]}],
+        "figures": [{"box": pic, "kind": "figure"}, {"box": [0, 990, 1000, 1000], "kind": "rule"}],
+    }
+    kept = layout.keep_type_figures(groups, context, [pic])
+    assert kept["blocks"] == [{"lines": [2]}]
+    assert kept["figures"][0]["box"] == [90, 90, 900, 170]  # reaches the end of the line it took
+    assert kept["figures"][1]["box"] == [0, 990, 1000, 1000]

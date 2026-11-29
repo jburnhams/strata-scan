@@ -457,7 +457,20 @@ def keep_type_figures(groups: Mapping[str, Any], context: str, type_boxes: Seque
     out = {n for t in type_boxes for n in type_lines(context, type_boxes, t)}
     blocks = cast("list[dict[str, Any]]", groups.get("blocks") or [])
     kept = [dict(b, lines=[n for n in cast("list[Any]", b.get("lines") or []) if int(n) not in out]) for b in blocks]
-    return dict(groups, blocks=[b for b in kept if b["lines"]])
+    # a line taken out may reach past its picture (half inside is enough to be its): the picture is widened to hold every one it
+    # touches, or the words beyond it would be neither set nor drawn (Codex on #32)
+    removed = [b for n, b, _ in numbered_lines(context) if n in out]
+    figs: list[dict[str, Any]] = []
+    for f in cast("list[dict[str, Any]]", groups.get("figures") or []):
+        box = f.get("box")
+        if f.get("kind") != "rule" and mostly_over(box, type_boxes):
+            grown = [float(v) for v in cast("Sequence[Any]", box)]
+            for b in removed:
+                if _over(b, grown) > 0:
+                    grown = [min(grown[0], b[0]), min(grown[1], b[1]), max(grown[2], b[2]), max(grown[3], b[3])]
+            f = dict(f, box=grown)
+        figs.append(f)
+    return dict(groups, blocks=[b for b in kept if b["lines"]], figures=figs)
 
 
 def with_figure_pictures(groups: Mapping[str, Any], png: str, folder: str, context: str = "") -> dict[str, Any]:
