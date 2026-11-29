@@ -365,3 +365,26 @@ def test_a_drawing_whose_files_are_gone_is_made_again(models):
     os.remove(pictures.svg_file(book, art))
     assert pictures.vector_of(book, art) is None  # not an error (Codex on #29): the listing still answers
     assert pictures.book_records(book)[0]["vector"] is None
+
+
+def test_type_that_cannot_be_set_well_is_kept_as_its_picture(monkeypatch):
+    # Jonathan, 2026-11-29: "try type but give up if cant fit it well": the page is set once more, the type kept as pictures
+    from stratascan import gate
+
+    run = pipeline.Runner(run_model=layout.models_run)
+    asked = []
+    monkeypatch.setattr(run, "set_in_type", lambda *a, **k: asked.append(k) or [])
+    passed = gate.Verdict(0.0, 0.0, 0, 0.9, (), ())
+    monkeypatch.setattr(run, "judge", lambda *a, **k: passed)
+    failed = gate.Verdict(0.176, 0.0, 0, 0.6, (), ("17.6% of the words are missing",))
+    page = Page(book_id=1, scan_id=1, position=36, kind="text")
+    verdict, also = run.set_keeping_type(page, {}, "/p.png", "/o.pdf", 300, None, None, None, failed, ("rows",))
+    assert asked == [{"keep_type": True}]
+    assert verdict is passed
+    assert also == ("rows", "type_kept")
+
+    def cannot(*a, **k):
+        raise layout.LayoutError("no layout")
+
+    monkeypatch.setattr(run, "set_in_type", cannot)
+    assert run.set_keeping_type(page, {}, "/p.png", "/o.pdf", 300, None, None, None, failed, ()) == (failed, ())

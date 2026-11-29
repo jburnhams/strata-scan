@@ -411,24 +411,53 @@ def mostly_over(box: Any, others: Sequence[Sequence[float]], share: float = 0.6)
     return False
 
 
+def _over(a: Sequence[float], b: Sequence[float]) -> float:
+    """The area two boxes [x0, y0, x1, y1] share."""
+    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def type_lines(context: str, type_boxes: Sequence[Sequence[float]], box: Sequence[float]) -> list[int]:
+    """The numbered lines (from `context`) of a picture of type `box`: those that touch it and lie mostly (half their area or more) inside
+    the pictures of type together. A line by its centre missed a line of display type set across two pictures cut side by side (the
+    1874 book's page 29: "ANTIQUITIES AND CURIOSITIES", its centre in the gap between them), and both were pasted over it."""
+    out: list[int] = []
+    for n, b, _ in numbered_lines(context):
+        area = (b[2] - b[0]) * (b[3] - b[1])
+        if area > 0 and _over(b, box) > 0 and sum(_over(b, t) for t in type_boxes) >= 0.5 * area:
+            out.append(n)
+    return out
+
+
 def set_type_figures(
     groups: Mapping[str, Any], context: str, type_boxes: Sequence[Sequence[float]], share: float = 0.8
 ) -> dict[str, Any]:
-    """The layout's groups without the pictures (laid or read) over a picture of type whose lines the layout sets: `share` of the lines
-    lying inside the type's box (by their centre, from `context`) are in its blocks. A picture of type whose lines are not set, or that
-    holds no line, stays a picture: dropping it would lose the print (Codex on strata-scan #31)."""
+    """The layout's groups without the pictures (laid or read) over a picture of type whose lines the layout sets: `share` of its lines
+    (`type_lines`) are in its blocks. A picture of type whose lines are not set, or that holds no line, stays a picture: dropping it
+    would lose the print (Codex on strata-scan #31)."""
     figs = cast("list[dict[str, Any]]", groups.get("figures") or [])
     if not type_boxes or not figs:
         return dict(groups)
     blocks = cast("list[dict[str, list[Any]]]", groups.get("blocks") or [])
     set_lines = {int(n) for b in blocks for n in b.get("lines") or []}
-    lines = numbered_lines(context)
     drop: list[Sequence[float]] = []
     for t in type_boxes:
-        inside = [n for n, b, _ in lines if t[0] <= (b[0] + b[2]) / 2 <= t[2] and t[1] <= (b[1] + b[3]) / 2 <= t[3]]
+        inside = type_lines(context, type_boxes, t)
         if inside and sum(n in set_lines for n in inside) >= share * len(inside):
             drop.append(t)
     return dict(groups, figures=[f for f in figs if f.get("kind") == "rule" or not mostly_over(f.get("box"), drop)])
+
+
+def keep_type_figures(groups: Mapping[str, Any], context: str, type_boxes: Sequence[Sequence[float]]) -> dict[str, Any]:
+    """The layout's groups with each picture of type kept as a picture and its lines (`type_lines`) taken out of the blocks, so they are
+    not set under it: what a page is made with when its type could not be fitted well (Jonathan, 2026-11-29: "try type but give up if
+    cant fit it well"; the 1874 book's Helmbold advert, its display faces set too large, off the page and with words lost). The
+    pictures themselves are the read's, kept in the layout by `merged_figures`."""
+    if not type_boxes:
+        return dict(groups)
+    out = {n for t in type_boxes for n in type_lines(context, type_boxes, t)}
+    blocks = cast("list[dict[str, Any]]", groups.get("blocks") or [])
+    kept = [dict(b, lines=[n for n in cast("list[Any]", b.get("lines") or []) if int(n) not in out]) for b in blocks]
+    return dict(groups, blocks=[b for b in kept if b["lines"]])
 
 
 def with_figure_pictures(groups: Mapping[str, Any], png: str, folder: str, context: str = "") -> dict[str, Any]:
@@ -539,9 +568,11 @@ def rebuild_page(
     was: Mapping[str, Any] | None = None,
     faces: list[str] | None = None,
     type_boxes: Sequence[Sequence[float]] = (),
+    keep_type: bool = False,
 ) -> list[str]:
     """The page set again as a PDF with real text at `out`, from its stored layout (`ocr["layout"]["groups"]`). `type_boxes` are pictures of
-    type (thousandths): each is left out when its lines are set (`set_type_figures`), so they are not doubled. `typed` is a person's text:
+    type (thousandths): each is left out when its lines are set (`set_type_figures`), so they are not doubled; with `keep_type`, each is
+    kept as a picture and its lines are not set (`keep_type_figures`). `typed` is a person's text:
     it goes in as it stands, so a page whose typed lines are not the printed ones cannot be set line for line. `corrected` is the page's
     corrected text, whose words put misread ones right (`with_corrected`). `faces` is the book's font shortlist, so none is asked for; the answer is the
     shortlist the fit used (`proposed`). `was` is the OCR answer the layout was read from, when `ocr` is that answer tidied."""
@@ -571,7 +602,14 @@ def rebuild_page(
         "page-build",
         {
             "ocr": base,
-            "groups": with_figure_pictures(set_type_figures(groups, context, type_boxes), png, crops, context),
+            "groups": with_figure_pictures(
+                keep_type_figures(groups, context, type_boxes)
+                if keep_type
+                else set_type_figures(groups, context, type_boxes),
+                png,
+                crops,
+                context,
+            ),
             "texts": texts,
             "font_fit": dict(fit),
             "image": png,
