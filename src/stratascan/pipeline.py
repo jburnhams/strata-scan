@@ -748,6 +748,10 @@ class Runner:
             verdict, fixed, also = self.set_from_rows(page, ocr, gray, png, out, dpi, again, verdict)
             if not verdict.passed:
                 verdict, also = self.set_from_reader(page, png, out, dpi, again, verdict, also)
+            if not verdict.passed and self.typed_boxes(page, gray.shape):
+                # its pictures of type could not be set well by any route: kept as pictures, their lines not set under them (Jonathan,
+                # 2026-11-29: "try type but give up if cant fit it well")
+                verdict, also = self.set_keeping_type(page, ocr, png, out, dpi, was, faces, again, verdict, also)
         with store.session() as s:
             p = s.get(Page, page.id)
             if p is not None and p.ocr is not None:
@@ -760,6 +764,30 @@ class Runner:
                 # a new dict: SQLAlchemy does not see a JSON column change in place. `type`: the font shortlist this page was set with
                 kept = {"faces": used, "plain": plain, "asked": faces is None}
                 p.ocr = dict(p.ocr, gate=dict(record, kind=page.kind), type=kept)
+
+    def set_keeping_type(
+        self,
+        page: Page,
+        ocr: dict[str, Any],
+        png: str,
+        out: str,
+        dpi: int,
+        was: dict[str, Any] | None,
+        faces: list[str] | None,
+        again: str | None,
+        verdict: gate.Verdict,
+        also: tuple[str, ...],
+    ) -> tuple[gate.Verdict, tuple[str, ...]]:
+        """The page set from its first layout with its pictures of type kept as pictures and their lines left unset (`layout.keep_type_figures`):
+        what is kept when setting that type failed the gate by every route. The type is then the scan's, neither doubled nor lost. Kept
+        whatever its own verdict, which is recorded, with `type_kept` among the routes (`from_rows`). A setting that cannot be made leaves
+        the page as the last route made it."""
+        try:
+            self.set_in_type(page, ocr, png, out, dpi, was, faces, keep_type=True)
+        except layout.LayoutError as e:
+            log.warning("page %s: not set with its type kept as pictures: %s", page.id, e)
+            return verdict, also
+        return self.judge(page, ocr, png, out, dpi, again), (*also, "type_kept")
 
     def figures_in_thousandths(self, page: Page, shape: tuple[int, ...]) -> list[dict[str, Any]]:
         """The page's pictures as a layout names them: boxes [x0, y0, x1, y1] in thousandths of the page. Pictures of type among them are
@@ -950,6 +978,7 @@ class Runner:
         dpi: int,
         was: dict[str, Any] | None = None,
         faces: list[str] | None = None,
+        keep_type: bool = False,
     ) -> list[str]:
         """The page set from `ocr`, by any route (its first layout, its rows, another reader): each with the book's font shortlist (`faces`, or
         `book_faces`: the rows and reader routes once asked a proposer of their own, and the third book's page 22 came out in eight display
@@ -968,7 +997,9 @@ class Runner:
         else:
             type_boxes = []
         faces = faces if faces is not None else self.book_faces(page.book_id)
-        return layout.rebuild_page(png, ocr, out, dpi, typed, self.run_model, page.text, was, faces, type_boxes)
+        return layout.rebuild_page(
+            png, ocr, out, dpi, typed, self.run_model, page.text, was, faces, type_boxes, keep_type
+        )
 
     def book_faces(self, book_id: int) -> list[str] | None:
         """The book's font shortlist (`sample_faces`): the proposer's answers for a sample of its pages, which font-match reads every face

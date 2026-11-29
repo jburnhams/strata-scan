@@ -405,3 +405,56 @@ def test_a_red_stamp_among_handwriting_on_white_is_colour():
     assert layout.has_colour(img)
     img[500:540, 200:260] = (60, 60, 70)
     assert not layout.has_colour(img)
+
+
+# the 1874 book's page 29: one line of display type cut as two pictures side by side, its centre in the gap between them
+SPANNING = "1 b1 [100,100,900,160] ANTIQUITIES AND CURIOSITIES\n2 b1 [100,600,900,640] Coins, Medals, Minerals"
+LEFT, RIGHT = [90, 90, 420, 170], [580, 90, 910, 170]
+
+
+def test_a_line_of_type_across_two_pictures_belongs_to_both():
+    assert layout.type_lines(SPANNING, [LEFT, RIGHT], LEFT) == [1]
+    assert layout.type_lines(SPANNING, [LEFT, RIGHT], RIGHT) == [1]
+    assert layout.type_lines(SPANNING, [LEFT], LEFT) == []  # one of the two alone holds under half of it
+    figs = [{"box": LEFT, "kind": "figure"}, {"box": RIGHT, "kind": "figure"}]
+    groups = {"blocks": [{"lines": [1, 2]}], "figures": figs}
+    assert layout.set_type_figures(groups, SPANNING, [LEFT, RIGHT])["figures"] == []  # neither pasted over the set line
+
+
+def test_type_kept_as_pictures_is_not_set_under_them():
+    figs = [{"box": LEFT, "kind": "figure"}, {"box": RIGHT, "kind": "figure"}]
+    groups = {"blocks": [{"lines": [1], "role": "heading"}, {"lines": [2]}], "figures": figs}
+    kept = layout.keep_type_figures(groups, SPANNING, [LEFT, RIGHT])
+    assert kept["blocks"] == [{"lines": [2]}]  # the heading's only line was the type: the block goes
+    assert [f["box"] for f in kept["figures"]] == [[90, 90, 900, 170], [100, 90, 910, 170]]  # each holds the whole line
+    assert layout.keep_type_figures(groups, SPANNING, []) == groups
+
+
+def test_rebuild_page_keeps_the_type_as_pictures_when_asked(tmp_path):
+    from PIL import Image
+
+    png = str(tmp_path / "p.png")
+    Image.new("RGB", (1000, 1000), "white").save(png)
+    figs = [{"box": LEFT, "kind": "figure"}]
+    ocr = {**OCR, "layout": {"groups": {"blocks": [{"lines": [1, 2]}], "figures": figs}}}
+    run = run_with(**{"page-build": {"text": SPANNING}, "font-match": {}, "vision-language": {"json": {"lines": []}}})
+    layout.rebuild_page(png, ocr, str(tmp_path / "o.pdf"), 300, None, run, type_boxes=[LEFT, RIGHT], keep_type=True)
+    sent = run.calls[-1][1]["groups"]
+    assert sent["blocks"] == [{"lines": [2]}]
+    assert len(sent["figures"]) == 1
+    layout.rebuild_page(png, ocr, str(tmp_path / "o.pdf"), 300, None, run, type_boxes=[LEFT, RIGHT])
+    assert run.calls[-1][1]["groups"]["figures"] == []  # set in type: the picture is not pasted
+
+
+def test_a_picture_kept_for_its_type_is_widened_to_the_lines_taken_from_under_it():
+    # a line half inside the picture is its, and is not set: the picture must hold all of it (Codex on #32)
+    context = "1 b1 [100,100,900,160] GOLDEN HAIR FLUID AND MORE\n2 b1 [100,600,900,640] Body"
+    pic = [90, 90, 560, 170]
+    groups = {
+        "blocks": [{"lines": [1, 2]}],
+        "figures": [{"box": pic, "kind": "figure"}, {"box": [0, 990, 1000, 1000], "kind": "rule"}],
+    }
+    kept = layout.keep_type_figures(groups, context, [pic])
+    assert kept["blocks"] == [{"lines": [2]}]
+    assert kept["figures"][0]["box"] == [90, 90, 900, 170]  # reaches the end of the line it took
+    assert kept["figures"][1]["box"] == [0, 990, 1000, 1000]

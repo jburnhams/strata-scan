@@ -365,3 +365,102 @@ def test_a_drawing_whose_files_are_gone_is_made_again(models):
     os.remove(pictures.svg_file(book, art))
     assert pictures.vector_of(book, art) is None  # not an error (Codex on #29): the listing still answers
     assert pictures.book_records(book)[0]["vector"] is None
+
+
+def test_type_that_cannot_be_set_well_is_kept_as_its_picture(tmp_path):
+    """Jonathan, 2026-11-29: "try type but give up if cant fit it well". The page set once more through the app's own code (set_in_type,
+    layout.rebuild_page, the gate), only the models stood in for (tests/utils/page_build.py draws a real PDF): the advert's type is
+    pasted as its picture and its line is not set under it; the body is set (Codex on #32: the route tested for real)."""
+    import pypdfium2 as pdfium
+    from books import tesseract_ocr
+    from page_build import run as models
+    from pdfs import scan_png, text_pdf
+    from pypdf import PdfReader
+
+    from stratascan import gate
+
+    dpi = 200
+    pdf = text_pdf(
+        tmp_path / "scan.pdf",
+        [
+            (40, 60, "Punch and Judy were married"),
+            (40, 90, "and lived in a little house"),
+            (60, 300, "GOLDEN HAIR", 30),
+        ],
+    )
+    png = scan_png(tmp_path / "scan.png", pdf, dpi=dpi)
+    ocr = tesseract_ocr(png, str(tmp_path / "ocr.pdf"), "eng", dpi)
+    golden = next(ln for ln in ocr["lines"] if "GOLDEN" in ln["text"])
+    x, y, w, h = golden["box"]
+    n = len([ln for ln in ocr["lines"] if ln["text"].strip()])
+    ocr["layout"] = {
+        "model": "m",
+        "groups": {"blocks": [{"lines": list(range(1, n + 1)), "role": "body"}], "figures": []},
+    }
+    with store.session() as s:
+        b = Book(title="Adverts", source="/nowhere.pdf")
+        s.add(b)
+        s.flush()
+        sc = Scan(book_id=b.id, position=1, file="scans/0001.png", width=ocr["width"], height=ocr["height"], dpi=dpi)
+        s.add(sc)
+        s.flush()
+        p = Page(
+            book_id=b.id,
+            scan_id=sc.id,
+            position=1,
+            kind="text",
+            ocr=ocr,
+            text="\n".join(ln["text"] for ln in ocr["lines"]),
+        )
+        s.add(p)
+        s.flush()
+        f = Figure(page_id=p.id, x=x - 10, y=y - 10, w=w + 20, h=h + 20)
+        s.add(f)
+        s.flush()
+        book, page_id, fig = b.id, p.id, f.id
+    img = cv2.imread(png)
+    cv2.imwrite(files.page_png(book, page_id), img)
+    cv2.imwrite(files.figure_png(book, fig), img[y - 10 : y + h + 10, x - 10 : x + w + 10])
+    pictures.keep_kind(book, fig, {"kind": "text", "group": "other", "line_art": True}, files.page_png(book, page_id))
+    with store.session() as s:
+        page = s.get(Page, page_id)
+    run = pipeline.Runner(correct=None, reread=None, run_model=models)
+    png_in = files.page_png(book, page_id)
+    _, tidy = run.tidied(page, png_in)
+    out = files.rebuilt_pdf(book, page_id)
+    failed = gate.Verdict(0.2, 0.0, 0, 0.5, (), ("17.6% of the words are missing",))
+
+    def made():
+        text = " ".join(pg.extract_text() for pg in PdfReader(out).pages)
+        doc = pdfium.PdfDocument(out)
+        k = dpi / 72
+        raster = doc[0].render(scale=k, grayscale=True).to_numpy()
+        doc.close()
+        return text, raster.reshape(raster.shape[:2])[y : y + h, x : x + w]
+
+    verdict, also = run.set_keeping_type(page, tidy, png_in, out, dpi, ocr, None, None, failed, ("rows",))
+    text, region = made()
+    assert "Punch" in text  # the body is set
+    assert "GOLDEN" not in text  # the advert's line is not set under its picture
+    assert (region < 128).mean() > 0.05  # its picture is drawn
+    assert isinstance(verdict, gate.Verdict)
+    assert verdict is not failed
+    assert also == ("rows", "type_kept")
+
+    run.set_in_type(
+        page, tidy, png_in, out, dpi, ocr, None
+    )  # set in type: its line set, the picture not pasted over it
+    text, _ = made()
+    assert "GOLDEN" in text
+
+
+def test_type_that_cannot_be_set_at_all_leaves_the_page_as_it_was(tmp_path):
+    from stratascan import gate
+
+    run = pipeline.Runner(run_model=lambda role, params, model: {})
+    page = Page(book_id=1, scan_id=1, position=36, kind="text", ocr={"lines": []})
+    failed = gate.Verdict(0.2, 0.0, 0, 0.5, (), ("17.6% of the words are missing",))
+    # its layout cannot be read: the page keeps the last route's setting and verdict
+    assert run.set_keeping_type(
+        page, {"layout": {}}, "/p.png", str(tmp_path / "o.pdf"), 300, None, None, None, failed, ()
+    ) == (failed, ())
