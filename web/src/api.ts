@@ -2,7 +2,7 @@
 // shapes. Reads go through strata-react's useLoad / useJob with fetchJson, which throws HttpError on
 // a non-2xx answer (with the server's reason); the screens never call fetch themselves. Every URL is
 // built here, through withBase, so the app works at the server's root and behind a reverse proxy.
-import { fetchJson } from 'strata-react'
+import { fetchJson, type Drawing } from 'strata-react'
 
 /** Settings are stored and answered as text (strata_python.settings). */
 export interface Settings { data_dir: string; max_dpi: string; workers: string }
@@ -108,6 +108,11 @@ export interface PictureMatch {
   why: string[]
 }
 
+/** What a person's marks are kept with: a page (the Compare screen) or a picture (the Pictures screen). */
+export type FeedbackSubject = 'page' | 'figure'
+/** `GET /api/pages/{id}/feedback`, `/api/figures/{id}/feedback` (feedback.py): the marks, a strata-react `Drawing`, or null when there are none. */
+export interface FeedbackDoc { drawing: Drawing | null }
+
 export interface Line { text: string; box: [number, number, number, number]; conf: number }
 export interface Figure { id: number; page_id: number; x: number; y: number; w: number; h: number; caption: string | null; hand: boolean }
 /** A picture as the book lists it (`GET /api/books/{id}/figures`): with its page's position and label. */
@@ -168,6 +173,7 @@ export const paths = {
   figureImage: (id: number) => `/api/figures/${id}/image`,
   figureVector: (id: number) => `/api/figures/${id}/vector`,
   figureSvg: (id: number) => `/api/figures/${id}/vector.svg`,
+  feedback: (subject: FeedbackSubject, id: number) => `/api/${subject === 'page' ? 'pages' : 'figures'}/${id}/feedback`,
   spread: (book: number, pages: number[], side: 'scan' | 'finished') => `/api/books/${book}/spread?pages=${pages.join(',')}&side=${side}`,
 } as const
 
@@ -182,6 +188,7 @@ export const keys = {
   page: (id: number) => ['pages', id],
   compare: (id: number) => ['books', id, 'compare'],
   pictures: (id: number) => ['books', id, 'pictures'],
+  feedback: (subject: FeedbackSubject, id: number) => [subject === 'page' ? 'pages' : 'figures', id, 'feedback'],
 } as const
 
 const send = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -206,6 +213,8 @@ export const api = {
   pictures: (id: number) => fetchJson<PictureMatch[]>(withBase(paths.pictures(id))),
   savePage: (id: number, change: Partial<{ angle: number; crop: Crop; kind: Kind; label: string; text: string }>) => fetchJson<PageDetail>(withBase(paths.page(id)), send('PATCH', change)),
   setScanPages: (scanId: number, pages: { side: Side; angle: number; crop: Crop }[]) => fetchJson<PageSummary[]>(withBase(paths.scanPages(scanId)), send('PUT', { pages })),
+  feedback: (subject: FeedbackSubject, id: number) => fetchJson<FeedbackDoc>(withBase(paths.feedback(subject, id))),
+  saveFeedback: (subject: FeedbackSubject, id: number, drawing: Drawing) => fetchJson<FeedbackDoc>(withBase(paths.feedback(subject, id)), send('PUT', { drawing })),
   setFigures: (pageId: number, figures: { x: number; y: number; w: number; h: number; caption?: string | null }[]) => fetchJson<Figure[]>(withBase(paths.pageFigures(pageId)), send('PUT', { figures })),
 }
 

@@ -25,6 +25,8 @@ stop left mid-stage. API (JSON unless it is a picture or a file):
     GET    /api/scans/{id}/image?angle=     /api/pages/{id}/image?size=thumb|preview|full     /api/figures/{id}/image
     GET    /api/pages/{id}/finished                                  the finished page drawn as wide as the page's preview
     GET    /api/figures/{id}/vector     /api/figures/{id}/vector.svg     the picture's drawing, drawn at its size (PNG), and the SVG itself
+    GET|PUT /api/pages/{id}/feedback   /api/figures/{id}/feedback {drawing}   a person's marks and notes on it (feedback.py); no strokes clears it
+    GET    /api/books/{id}/feedback                                  every marked page and picture: each mark's box (shares) and note
 
 Every other path serves the web app, so a reload or a shared link opens that screen."""
 
@@ -47,6 +49,7 @@ from stratascan import (
     __version__,
     compare,
     export,
+    feedback,
     files,
     geometry,
     pictures,
@@ -116,6 +119,10 @@ class FigureIn(BaseModel):
 
 class FiguresIn(BaseModel):
     figures: list[FigureIn]
+
+
+class FeedbackIn(BaseModel):
+    drawing: feedback.DrawingIn
 
 
 def book_json(b: Book, counts: dict[str, int] | None = None) -> dict[str, Any]:
@@ -690,6 +697,35 @@ def create_app(runner: pipeline.Runner | None = None, migrate: bool = True) -> F
             "the picture has not been redrawn: it is not line art, or stage pictures has not run",
         )
         return FileResponse(f, media_type="image/svg+xml", headers={"Cache-Control": "no-cache"})
+
+    # Feedback: a person's marks on a page or a picture (feedback.py). PUT replaces the drawing whole (the browser saves the document it
+    # holds, debounced), and a drawing with no strokes removes it.
+    @app.get("/api/pages/{page_id}/feedback")
+    def get_page_feedback(page_id: int) -> dict[str, Any]:
+        get_or_404(Page, page_id, "page")
+        return {"drawing": feedback.get("page", page_id)}
+
+    @app.put("/api/pages/{page_id}/feedback")
+    def put_page_feedback(page_id: int, body: FeedbackIn) -> dict[str, Any]:
+        p: Page = get_or_404(Page, page_id, "page")
+        return {"drawing": feedback.put("page", page_id, p.book_id, body.drawing)}
+
+    @app.get("/api/figures/{figure_id}/feedback")
+    def get_figure_feedback(figure_id: int) -> dict[str, Any]:
+        get_or_404(Figure, figure_id, "picture")
+        return {"drawing": feedback.get("figure", figure_id)}
+
+    @app.put("/api/figures/{figure_id}/feedback")
+    def put_figure_feedback(figure_id: int, body: FeedbackIn) -> dict[str, Any]:
+        f: Figure = get_or_404(Figure, figure_id, "picture")
+        p: Page = get_or_404(Page, f.page_id, "page")
+        return {"drawing": feedback.put("figure", figure_id, p.book_id, body.drawing)}
+
+    @app.get("/api/books/{book_id}/feedback")
+    def get_book_feedback(book_id: int) -> list[dict[str, Any]]:
+        """Every marked page and picture of the book: where each mark is (shares of the picture) and its note."""
+        get_or_404(Book, book_id, "book")
+        return feedback.summary(book_id)
 
     web.add_files(app, _CurrentLinks())  # the thumbnails' signed links (page_json, figure_json): from disk, no database
     web.add_web(app, STATIC, LANDING)

@@ -12,7 +12,6 @@
 import { useParams } from 'react-router'
 import {
   AsyncButton,
-  Compare,
   DataTable,
   DataView,
   EmptyState,
@@ -35,6 +34,7 @@ import {
 } from 'strata-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { MarkedCompare } from './Marking'
 import { api, describeBook, keys, pageName, paths, stageWord, withBase, type PictureMatch } from '../api'
 
 const MODES: CompareMode[] = ['side', 'stack', 'swipe', 'fade', 'blink', 'difference', 'match']
@@ -149,8 +149,11 @@ function Looking({ rows }: { rows: PictureMatch[] }) {
 
       {r ? (
         <>
-          <Compare
+          <MarkedCompare
             key={r.figure_id}
+            subject="figure"
+            id={r.figure_id}
+            what={pictureName(r)}
             label={`${pictureName(r)}, picture and drawing`}
             blind={false}
             missing={notDrawn(r)}
