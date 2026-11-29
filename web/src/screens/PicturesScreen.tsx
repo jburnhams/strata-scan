@@ -53,13 +53,15 @@ export function describePictures(rows: PictureMatch[]): string {
   if (!rows.length) return 'No pictures yet: the book has to be read first, which cuts them out of its pages.'
   const known = rows.filter(r => r.kind)
   if (!known.length) return `${format.count(rows.length, 'picture')}, not looked at yet: find their kinds to see which are line art and redraw those.`
-  const line = known.filter(r => r.kind?.line_art)
+  const typed = known.filter(r => r.typed)
+  const line = known.filter(r => r.kind?.line_art && !isText(r))
   const drawn = line.filter(r => r.vector)
   const look = rows.filter(r => r.look)
   const unknown = rows.length - known.length
   const left = unknown ? ` ${format.count(unknown, 'picture')} not looked at yet.` : ''
   const first = look.length ? ` ${format.count(look.length, 'picture')} to look at: ${pictureName(look[0])}, ${look[0].why[0]}.` : ''
-  return `${format.count(known.length, 'picture')}: ${format.count(line.length, 'is line art', 'are line art')}, ${drawn.length} redrawn.${first}${left}`
+  const set = typed.length ? `, ${typed.length} set in type` : ''
+  return `${format.count(known.length, 'picture')}: ${format.count(line.length, 'is line art', 'are line art')}, ${drawn.length} redrawn${set}.${first}${left}`
 }
 
 export function PicturesScreen() {
@@ -119,12 +121,12 @@ export function PicturesScreen() {
 
 function Looking({ rows }: { rows: PictureMatch[] }) {
   const anyLook = rows.some(r => r.look)
-  const anyLine = rows.some(r => r.kind?.line_art)
+  const anyLine = rows.some(r => r.kind?.line_art && !isText(r))
   const [show] = useSearchParam<Show>('show', { default: anyLook ? 'look' : 'all', parse: isShow })
   const [mode, setMode] = useSearchParam<CompareMode>('mode', { default: 'side', parse: isMode })
   const [pictureParam, setPicture] = useSearchParam<string>('picture', { default: '' })
 
-  const listed = show === 'look' ? rows.filter(r => r.look) : show === 'line' ? rows.filter(r => r.kind?.line_art) : rows
+  const listed = show === 'look' ? rows.filter(r => r.look) : show === 'line' ? rows.filter(r => r.kind?.line_art && !isText(r)) : rows
   const at = Math.max(0, listed.findIndex(r => String(r.figure_id) === pictureParam))
   const r = listed[at] as PictureMatch | undefined
   // only called while a picture is shown, so `listed` has one; the buttons and keys are off at either end
@@ -189,7 +191,7 @@ function Looking({ rows }: { rows: PictureMatch[] }) {
           columns={[
             { key: 'picture', header: 'Picture', value: x => x.position, cell: x => pictureName(x) },
             // to look at first, then redrawn, then kept as pictures, then not looked at
-            { key: 'state', header: 'State', value: x => (x.look ? 0 : x.vector ? 1 : x.kind ? 2 : 3), cell: x => <Verdict r={x} /> },
+            { key: 'state', header: 'State', value: x => (x.look ? 0 : x.vector || x.typed ? 1 : x.kind ? 2 : 3), cell: x => <Verdict r={x} /> },
             { key: 'kind', header: 'Kind', value: x => x.kind?.kind ?? '', cell: x => (x.kind ? kindWord(x.kind.kind) : 'Not looked at') },
             { key: 'group', header: 'Group', value: x => x.kind?.group ?? '', hideBelow: 'sm' },
             { key: 'size', header: 'SVG', numeric: true, value: x => x.vector?.bytes ?? null, cell: svgSize, hideBelow: 'md' },
@@ -212,9 +214,14 @@ const inkOf = (r: PictureMatch) => r.vector?.match?.ink ?? null
 /** What the Drawing side says when there is no drawing to show. */
 export function notDrawn(r: PictureMatch): string {
   if (!r.kind) return 'Not looked at yet'
+  if (r.typed) return 'Not redrawn: type is set with its page'
+  if (isText(r)) return 'Not redrawn: type printed at an angle is kept as a picture'
   if (!r.kind.line_art) return `Not redrawn: ${kindWord(r.kind.kind)} is kept as a picture`
   return 'Not redrawn yet'
 }
+
+/** Whether image-kind called the picture type (`text`): set with its page, or kept as a picture when printed at an angle, never redrawn. */
+export const isText = (r: PictureMatch) => r.kind?.kind === 'text'
 
 /** A model's reason as a sentence of its own: a capital first, a full stop last. */
 export const sentence = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}${/[.!?]$/.test(s) ? '' : '.'}`
@@ -223,6 +230,7 @@ export const sentence = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}${/[.!
 function Verdict({ r }: { r: PictureMatch }) {
   if (!r.kind) return <Status tone="neutral">Not looked at</Status>
   if (r.look) return <Status tone="warning">Look</Status>
+  if (r.typed) return <Status tone="success">Set in type</Status>
   if (r.vector) return <Status tone="success">Redrawn</Status>
   return <Status tone="neutral">Picture</Status>
 }
@@ -232,6 +240,11 @@ export function explain(r: PictureMatch): string {
   if (!r.kind) return 'Its kind has not been asked yet.'
   const kind = `${kindWord(r.kind.kind)[0].toUpperCase()}${kindWord(r.kind.kind).slice(1)} (${r.kind.group}${r.kind.colour ? ', in colour' : ''}).`
   const why = r.kind.why ? ` ${sentence(r.kind.why)}` : ''
+  if (r.typed) {
+    const skew = r.kind.angle ? ` It leans ${Math.abs(r.kind.angle).toFixed(1)}° against the page: the scan's skew, set level.` : ''
+    return `${kind}${why} Type: set in type with its page, not redrawn.${skew}`
+  }
+  if (isText(r)) return `${kind}${why} Type printed at ${Math.abs(Math.round(r.kind.angle ?? 0))}° to the page: kept as a picture until type can be set at an angle.`
   if (!r.kind.line_art) return `${kind}${why} Not line art, so kept as a picture.`
   if (!r.vector) return `${kind}${why} Line art, not redrawn yet.`
   const m = r.vector.match

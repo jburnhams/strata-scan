@@ -131,7 +131,7 @@ describe('Marking issues on the Compare screen', () => {
 
 describe('Marking issues on the Pictures screen', () => {
   it('keeps marks with the picture', async () => {
-    const { user } = openApp('/books/1/pictures')
+    const { user } = openApp('/books/1/pictures?picture=43')
     await loaded('Page 43 as cut from the scan')
     await user.click(screen.getByRole('button', { name: 'Mark issues' }))
     drag((await screen.findAllByRole('group', { name: /^Marks on Page 43/ }))[0], [[10, 10], [60, 60]])
@@ -141,7 +141,7 @@ describe('Marking issues on the Pictures screen', () => {
 
   it('shows the marks already made on a picture', async () => {
     server.use(pictureMarked)
-    openApp('/books/1/pictures')
+    openApp('/books/1/pictures?picture=43')
     await loaded('Page 43 as cut from the scan')
     expect(await screen.findByRole('list', { name: /^Marks on Page 43/ })).toBeInTheDocument()
   })

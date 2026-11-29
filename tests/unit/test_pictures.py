@@ -231,3 +231,137 @@ def test_the_api_lists_each_picture_and_serves_its_drawing(models):
         assert api.get(f"/api/figures/{pic}/vector.svg").status_code == 404
         assert api.get("/api/books/999/pictures").status_code == 404
         assert api.get("/api/figures/999/vector").status_code == 404
+
+
+def type_block(turn: float = 0.0) -> np.ndarray:
+    """A picture of three lines of display type (bars), turned `turn` degrees."""
+    img = np.full((H, W), 225, np.uint8)
+    for y in (40, 75, 110):
+        img[y : y + 14, 20 : W - 20] = 15
+    m = cv2.getRotationMatrix2D((W / 2, H / 2), turn, 1.0)
+    return np.asarray(cv2.warpAffine(img, m, (W, H), borderValue=225), dtype=np.uint8)
+
+
+def kind_text(_params):
+    return {"kind": "text", "group": "other", "line_art": True, "colour": False}
+
+
+def with_page_pictures(book, pages, img):
+    """Each page drawn as `img` (its own lines level), as the read leaves pages/<id>.png."""
+    for p in pages:
+        cv2.imwrite(files.page_png(book, p), img)
+
+
+@pytest.mark.parametrize("turn", [0.0, 1.5, -12.0, 20.0])
+def test_text_angle_finds_the_turn_that_levels_the_lines(turn):
+    assert pictures.text_angle(type_block(turn)) == pytest.approx(-turn, abs=0.5)
+    assert pictures.text_angle(np.full((40, 40), 255, np.uint8)) == 0.0
+
+
+def test_type_is_never_redrawn_and_its_angle_is_kept(fake_models):
+    fake_models.results = {"image-kind": kind_text, "vectorise": vectorise}
+    book, (level, turned), pages = make_pictures(type_block(1.0), type_block(-12.0))
+    with_page_pictures(book, pages, type_block(0.0))
+    pipeline.Runner(run_model=layout.models_run).stage_pictures(book)
+    assert [j["role"] for j in fake_models.jobs] == ["image-kind", "image-kind"]  # no vectorise for type
+    a = pictures.kind_of(book, level)
+    b = pictures.kind_of(book, turned)
+    assert abs(a["angle"]) < pictures.SKEW
+    assert pictures.is_type(a)
+    assert abs(b["angle"]) == pytest.approx(12, abs=0.5)
+    assert not pictures.is_type(b)
+    rows = {r["figure_id"]: r for r in pictures.book_records(book)}
+    assert rows[level]["typed"] is True
+    assert rows[level]["look"] is False
+    assert rows[turned]["typed"] is False
+    assert rows[turned]["why"] == ["type printed at 12°, kept as a picture until type can be set at an angle"]
+
+
+def test_a_drawing_of_type_made_before_is_dropped_and_its_angle_measured(fake_models):
+    # answered before type was told apart: an image-kind record with no angle, and a drawing beside it
+    fake_models.results = {"image-kind": kind_text, "vectorise": vectorise}
+    book, (fig,), pages = make_pictures(type_block(0.0))
+    with_page_pictures(book, pages, type_block(0.0))
+    vectorise({"image": files.figure_png(book, fig), "out": pictures.svg_file(book, fig)})
+    pictures._write(
+        pictures.kind_file(book, fig), {"kind": "text", "group": "other", "line_art": True, "colour": False}
+    )
+    pictures.keep_vector(book, fig, {"engine": "potrace"}, 300)
+    assert pictures.book_records(book)[0]["vector"] is None  # type is never shown as a drawing
+    pipeline.Runner(run_model=layout.models_run).stage_pictures(book)
+    assert fake_models.jobs == []  # nothing asked: its kind was kept; only its angle measured
+    assert "angle" in pictures.kind_of(book, fig)
+    assert not os.path.isfile(pictures.svg_file(book, fig))
+
+
+def test_the_rebuild_sets_type_it_can_read_and_keeps_the_rest_as_pictures(fake_models):
+    fake_models.results = {"image-kind": kind_text}
+    book, (read, _unread, art), pages = make_pictures(type_block(0.0), type_block(0.0), engraving())
+    with_page_pictures(book, pages, type_block(0.0))
+    pipeline.Runner(run_model=layout.models_run).stage_pictures(book)
+    pictures._write(
+        pictures.kind_file(book, art), {"kind": "engraving", "group": "illustration", "line_art": True, "colour": False}
+    )
+    words = [
+        {"text": t, "box": [30 + 60 * i, 40, 50, 14], "conf": 40}
+        for i, t in enumerate(["CURIOSITIES", "AND", "ANTIQUES"])
+    ]
+    with store.session() as s:
+        for pid in pages:
+            p = s.get(Page, pid)
+            p.ocr = {"lines": [{"text": "x", "words": words}]} if pid == pages[0] else {"lines": []}
+    run = pipeline.Runner(run_model=layout.models_run)
+    with store.session() as s:
+        first, second, third = (s.get(Page, pid) for pid in pages)
+    assert [i for i, _ in run.typed_boxes(first, (H, W))] == [read]
+    assert run.typed_boxes(second, (H, W)) == []  # the reading has no words in it: kept as a picture
+    assert run.typed_boxes(third, (H, W)) == []  # an engraving is a picture
+    assert run.typed_boxes(first, (0, 0)) == []
+
+
+def test_mostly_over():
+    assert layout.mostly_over([0, 0, 100, 100], [[10, 10, 90, 90]])
+    assert not layout.mostly_over([0, 0, 100, 100], [[90, 90, 200, 200]])
+    assert not layout.mostly_over(None, [[0, 0, 1, 1]])
+    assert not layout.mostly_over([5, 5, 5, 5], [[0, 0, 10, 10]])
+
+
+def test_a_picture_of_type_is_left_out_only_when_its_lines_are_set():
+    context = (
+        "1 b1 [100,100,400,140] CURIOSITIES\n2 b1 [100,160,400,200] AND ANTIQUES\n3 b2 [100,600,900,640] Body text"
+    )
+    figs = [{"box": [90, 90, 410, 210], "kind": "figure"}, {"box": [0, 990, 1000, 1000], "kind": "rule"}]
+    typ = [[90, 90, 410, 210]]
+    both = {"blocks": [{"lines": [1, 2], "role": "heading"}, {"lines": [3]}], "figures": figs}
+    assert [f["kind"] for f in layout.set_type_figures(both, context, typ)["figures"]] == ["rule"]
+    # the layout left the type's lines out (it called the region a figure): the picture stays, so no print is lost (Codex on #31)
+    alone = {"blocks": [{"lines": [3]}], "figures": figs}
+    assert len(layout.set_type_figures(alone, context, typ)["figures"]) == 2
+    assert len(layout.set_type_figures(both, context, [[500, 900, 600, 950]])["figures"]) == 2  # no line inside it
+    assert layout.set_type_figures(both, context, [])["figures"] == figs
+
+
+def test_a_page_set_with_a_picture_now_known_as_type_is_set_again(fake_models):
+    fake_models.results = {"image-kind": kind_text}
+    book, _, (page,) = make_pictures(type_block(0.0))
+    with_page_pictures(book, [page], type_block(0.0))
+    out = files.rebuilt_pdf(book, page)
+    for f in (out, out + ".json"):
+        with open(f, "w") as fh:
+            fh.write("made with the picture pasted")
+    pipeline.Runner(run_model=layout.models_run).stage_pictures(book)
+    assert not os.path.isfile(out)  # the next rebuild sets it without the picture (made() would have kept it)
+    assert not os.path.isfile(out + ".json")
+
+
+def test_the_angle_of_pure_black_and_white_type_is_found():
+    bw = np.where(type_block(10.0) < 128, 0, 255).astype(np.uint8)  # bilevel: Otsu's threshold is the ink's own value
+    assert pictures.text_angle(bw) == pytest.approx(-10.0, abs=0.5)
+
+
+def test_a_drawing_whose_files_are_gone_is_made_again(models):
+    book, (art,), _ = make_pictures(engraving())
+    pipeline.Runner(run_model=layout.models_run).stage_pictures(book)
+    os.remove(pictures.svg_file(book, art))
+    assert pictures.vector_of(book, art) is None  # not an error (Codex on #29): the listing still answers
+    assert pictures.book_records(book)[0]["vector"] is None
