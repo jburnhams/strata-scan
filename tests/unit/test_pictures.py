@@ -302,10 +302,8 @@ def test_the_rebuild_sets_type_it_can_read_and_keeps_the_rest_as_pictures(fake_m
     pictures._write(
         pictures.kind_file(book, art), {"kind": "engraving", "group": "illustration", "line_art": True, "colour": False}
     )
-    words = [
-        {"text": t, "box": [30 + 60 * i, 40, 50, 14], "conf": 40}
-        for i, t in enumerate(["CURIOSITIES", "AND", "ANTIQUES"])
-    ]
+    # one misread word is enough: display type is read badly (the 1874 book's page 29: "MIQUE")
+    words = [{"text": "MIQUE", "box": [30, 40, 50, 14], "conf": 40}]
     with store.session() as s:
         for pid in pages:
             p = s.get(Page, pid)

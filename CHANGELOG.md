@@ -4,6 +4,12 @@ Newest first, grouped by day. One entry per change, in the same commit or PR as 
 
 ## 2026-11-29
 
+**Type kept as its picture is cut at its own box; a text picture with one word read is type (branch `type-fallback-exact`)**
+After #32 was deployed and the 1874 book's pages 29, 35 and 36 set again: page 36 (the Helmbold advert) fell back to its picture, but the picture, grown to the ink around it as every picture is (`picture_box`), reached into lines set above it and doubled them, and its "Pure Drugs and Chemicals" strip, with one word read in it, was not taken for type at all; page 29's two pictures of display type were read as "MIQUE" and "AD LLRIOSEIL" and taken for pictures, so still pasted over the corrected line.
+- `src/stratascan/layout.py`: `keep_type_figures` marks the pictures it keeps `exact`, and `with_figure_pictures` cuts an exact picture at its box.
+- `src/stratascan/pipeline.py`: `TYPED_WORDS` 1 (was 2).
+- `tests/unit/test_layout.py`, `tests/unit/test_pictures.py`.
+
 **Type that cannot be set well is kept as its picture; a line across two pictures of type is theirs (branch `text-figures-fallback`)**
 Jonathan, on the 1874 book after #31 was deployed: "try type but give up if cant fit it well". Its pages 18, 20 and 23 came out right, but the Helmbold advert (page 36), one picture of display faces, was set with words too large, off the page and missing (the gate: 17.6 % of the words missing), and page 29 was still doubled: "ANTIQUITIES AND CURIOSITIES" is one line across two pictures cut side by side, its centre in the gap between them, so neither picture was taken as holding it.
 - `src/stratascan/layout.py`: **new** `type_lines` (a picture of type's lines: those touching it that lie mostly, half or more, inside the pictures of type together), used by `set_type_figures`; **new** `keep_type_figures` (the pictures of type kept, their lines taken out of the blocks); `rebuild_page` takes `keep_type`.
