@@ -398,6 +398,19 @@ def merged_figures(laid: Sequence[Mapping[str, Any]], read: Sequence[Mapping[str
     return kept
 
 
+def mostly_over(box: Any, others: Sequence[Sequence[float]], share: float = 0.6) -> bool:
+    """Whether `box` (thousandths [x0, y0, x1, y1]) lies mostly (`share` of the smaller of the two) over any of `others`."""
+    if not isinstance(box, list | tuple) or len(cast("Sequence[Any]", box)) != 4:
+        return False
+    b = [float(v) for v in cast("Sequence[Any]", box)]
+    area = (b[2] - b[0]) * (b[3] - b[1])
+    for o in others:
+        over = max(0.0, min(b[2], o[2]) - max(b[0], o[0])) * max(0.0, min(b[3], o[3]) - max(b[1], o[1]))
+        if area > 0 and over > share * min(area, (o[2] - o[0]) * (o[3] - o[1])):
+            return True
+    return False
+
+
 def with_figure_pictures(groups: Mapping[str, Any], png: str, folder: str, context: str = "") -> dict[str, Any]:
     """The layout's groups with each picture (not a rule) given its own cut (`cut_picture`, a JPEG in `folder`), which page-build draws as
     given: its own crops were lossless grey, so a hand-coloured plate lost its colour and a page with a plate weighed megabytes. Its box is

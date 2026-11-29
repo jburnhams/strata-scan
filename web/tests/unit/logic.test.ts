@@ -156,11 +156,11 @@ describe('compare', () => {
 
 describe('pictures', () => {
   const at = (position: number) => wardPictures.find(p => p.position === position)!
-  it('says how many are line art, redrawn and to look at', () => {
+  it('says how many are line art, redrawn, set in type and to look at', () => {
     expect(describePictures([])).toBe('No pictures yet: the book has to be read first, which cuts them out of its pages.')
-    expect(describePictures(wardPictures.map(p => ({ ...p, kind: null, vector: null, look: false, why: [] })))).toMatch(/^7\spictures, not looked at yet/)
-    expect(describePictures(wardPictures)).toMatch(/^6\spictures: 4\sare line art, 4 redrawn\. 1\spicture to look at: Page 43, the drawing's ink agrees only 61%\. 1\spicture not looked at yet\.$/)
-    expect(describePictures(wardPictures.filter(p => p.kind && !p.look))).toMatch(/^5\spictures: 3\sare line art, 3 redrawn\.$/)
+    expect(describePictures(wardPictures.map(p => ({ ...p, kind: null, typed: false, vector: null, look: false, why: [] })))).toMatch(/^7\spictures, not looked at yet/)
+    expect(describePictures(wardPictures)).toMatch(/^6\spictures: 2\sare line art, 2 redrawn, 1 set in type\. 2\spictures to look at: Page 3, type printed at 14°, kept as a picture until type can be set at an angle\. 1\spicture not looked at yet\.$/)
+    expect(describePictures(wardPictures.filter(p => p.kind && !p.look && !p.typed))).toMatch(/^3\spictures: 1\sis line art, 1 redrawn\.$/)
   })
   it('names a picture by its page and caption, and its kind in words', () => {
     expect(pictureName(at(22))).toBe('Page 22, 12, Punch and the Constable')
@@ -170,18 +170,24 @@ describe('pictures', () => {
     expect(sentence('fine hatching')).toBe('Fine hatching.')
     expect(sentence('Is it a woodcut?')).toBe('Is it a woodcut?')
     expect(svgSize(at(9))).toBe('–')
-    expect(svgSize(at(3))).toBe(format.bytes(at(3).vector!.bytes))
+    expect(svgSize(at(44))).toBe(format.bytes(at(44).vector!.bytes))
   })
   it('says why there is no drawing', () => {
     expect(notDrawn(at(22))).toBe('Not looked at yet')
     expect(notDrawn(at(9))).toBe('Not redrawn: halftone is kept as a picture')
-    expect(notDrawn({ ...at(3), vector: null })).toBe('Not redrawn yet')
+    expect(notDrawn(at(2))).toBe('Not redrawn: type is set with its page')
+    expect(notDrawn(at(3))).toBe('Not redrawn: type printed at an angle is kept as a picture')
+    expect(notDrawn({ ...at(44), vector: null })).toBe('Not redrawn yet')
   })
   it('explains what is known of a picture', () => {
     expect(explainPicture(at(22))).toBe('Its kind has not been asked yet.')
     expect(explainPicture(at(1))).toBe('Colour print (illustration, in colour). Printed in flat colours. Not line art, so kept as a picture.')
-    expect(explainPicture({ ...at(3), vector: null })).toBe('Engraving (illustration). Line art, not redrawn yet.')
-    expect(explainPicture({ ...at(3), why: ['line art not redrawn yet', 'odd'] })).toMatch(/^Engraving \(illustration\)\. Redrawn by potrace-tones as .* of SVG; its ink agrees 93%\. Line art not redrawn yet\. Odd\.$/)
-    expect(explainPicture({ ...at(3), vector: { ...at(3).vector!, engine: null, match: null } })).toMatch(/^Engraving \(illustration\)\. Redrawn by the vectorise role as .* of SVG\.$/)
+    expect(explainPicture(at(2))).toBe("Text (other). Display type of an advertisement. Type: set in type with its page, not redrawn. It leans 0.4° against the page: the scan's skew, set level.")
+    expect(explainPicture({ ...at(2), kind: { ...at(2).kind!, angle: 0 } })).toBe('Text (other). Display type of an advertisement. Type: set in type with its page, not redrawn.')
+    expect(explainPicture(at(3))).toBe('Text (other). A title set on a slant. Type printed at 14° to the page: kept as a picture until type can be set at an angle.')
+    expect(explainPicture({ ...at(3), kind: { ...at(3).kind!, angle: null } })).toBe('Text (other). A title set on a slant. Type printed at 0° to the page: kept as a picture until type can be set at an angle.')
+    expect(explainPicture({ ...at(44), vector: null })).toBe('Engraving (illustration). Line art, not redrawn yet.')
+    expect(explainPicture({ ...at(44), why: ['line art not redrawn yet', 'odd'] })).toMatch(/^Engraving \(illustration\)\. Redrawn by potrace-tones as .* of SVG; its ink agrees 98%\. Line art not redrawn yet\. Odd\.$/)
+    expect(explainPicture({ ...at(44), vector: { ...at(44).vector!, engine: null, match: null } })).toMatch(/^Engraving \(illustration\)\. Redrawn by the vectorise role as .* of SVG\.$/)
   })
 })

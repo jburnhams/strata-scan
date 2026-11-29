@@ -12,6 +12,12 @@ made by its evals (image-kind and vectorise-plates, 2026-11-28).
                                          lays over the picture as the Compare screen lays a finished page over its scan
              figures/<id>.vector.json    what the drawing cost (engine, bytes, nodes) and how well it agrees with the picture
 
+A picture of type (kind `text`: display type, an advert, lines of a page that the read cut as a picture) is not redrawn: its text is set
+in type with the rest of its page by the rebuild (pipeline.set_in_type: its lines are set and the picture is not pasted over them, which
+had doubled them; Jonathan, 2026-11-29: "where we have kind text, then we should use the existing font matching instead of vectors"). Its
+angle is measured against its page's own lines (`text_angle`): within SKEW it is the scan's skew and is set level; further off it was printed
+at an angle (word art), which the renderer cannot set yet, so it is kept as a picture and listed to look at.
+
 Every file is kept beside the picture and asked for again only when the picture is newer (a person drew it again): stage `pictures` asks
 only for what is missing, so running it twice costs nothing the second time. The agreement is compare.measure, the Compare screen's own
 measure (the gate's ink, over the whole picture): below INK the drawing is one to look at. INK is a first guess (2026-11-28): the
@@ -31,6 +37,11 @@ from stratascan import compare, files, store
 from stratascan.db.models import Figure, Page, Scan
 
 INK = 0.8
+TEXT_KINDS = frozenset(
+    {"text"}
+)  # image-kind's kinds that are type: set in type with their page (font-match), never redrawn as an SVG
+SKEW = 2.0  # degrees: text this close to its page's own lines is the scan's skew, set level; further off it is set so (word art)
+ANGLE_SIDE = 600  # long side the angle is measured at: lines of display type are still tens of pixels tall
 SIDE = 1000  # long side the agreement is measured at, as compare.SIDE
 VERSION = 1  # bumped when a kept file's meaning changes, so it is asked for or measured again
 Call = tuple[str, dict[str, Any], "str | None"]  # role, params, model (ahead.Call)
@@ -84,6 +95,55 @@ def vector_of(book_id: int, figure_id: int) -> dict[str, Any] | None:
     return _read(vector_file(book_id, figure_id), png, svg_file(book_id, figure_id), drawn_file(book_id, figure_id))
 
 
+def text_angle(gray: np.ndarray) -> float:
+    """The angle in degrees (counter-clockwise positive, as cv2 turns) that brings a picture's lines of ink level: the turn whose rows of ink
+    are most unequal (a projection profile, Postl's method), searched to a quarter of a degree within 30 degrees. 0 for a picture with no ink."""
+    a = np.asarray(gray, dtype=np.uint8)
+    s = min(1.0, ANGLE_SIDE / max(a.shape))
+    a = np.asarray(
+        cv2.resize(a, (max(1, round(a.shape[1] * s)), max(1, round(a.shape[0] * s))), interpolation=cv2.INTER_AREA)
+    )
+    t, _ = cv2.threshold(a, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    ink = (a < t).astype(np.float32)
+    if ink.sum() == 0:
+        return 0.0
+    h, w = ink.shape
+    big = max(h, w)  # turned on a canvas big enough that no corner of the ink is cut off
+    pad = np.zeros((2 * big, 2 * big), np.float32)
+    pad[big - h // 2 : big - h // 2 + h, big - w // 2 : big - w // 2 + w] = ink
+
+    def spread(deg: float) -> float:
+        m = cv2.getRotationMatrix2D((float(big), float(big)), deg, 1.0)
+        turned = np.asarray(cv2.warpAffine(pad, m, (2 * big, 2 * big)), dtype=np.float32)
+        return float(np.var(turned.sum(axis=1)))
+
+    best = max(np.arange(-30.0, 30.01, 1.0), key=spread)
+    best = max(np.arange(best - 1.0, best + 1.01, 0.25), key=spread)
+    return round(float(best), 2)
+
+
+def angle_of(book_id: int, figure_id: int, page_png: str) -> float | None:
+    """A text picture's angle against its page's lines (`text_angle` of each), or None when either picture cannot be read."""
+    fig = cv2.imread(files.figure_png(book_id, figure_id), cv2.IMREAD_GRAYSCALE)
+    page = cv2.imread(page_png, cv2.IMREAD_GRAYSCALE)
+    if fig is None or page is None:
+        return None
+    return round(text_angle(fig) - text_angle(page), 2)
+
+
+def is_type(kind: Mapping[str, Any] | None) -> bool:
+    """Whether the picture is type to set with its page: a text kind not printed at an angle (an angle not yet measured counts as level)."""
+    if kind is None or kind.get("kind") not in TEXT_KINDS:
+        return False
+    angle = kind.get("angle")
+    return not isinstance(angle, int | float) or abs(angle) <= SKEW
+
+
+def drop_drawing(book_id: int, figure_id: int) -> None:
+    """A drawing made before the picture was known to be type: removed, so it is neither shown nor kept."""
+    files.remove(svg_file(book_id, figure_id), drawn_file(book_id, figure_id), vector_file(book_id, figure_id))
+
+
 def kind_call(book_id: int, figure_id: int) -> Call:
     return ("image-kind", {"image": files.figure_png(book_id, figure_id)}, None)
 
@@ -92,8 +152,9 @@ def vector_call(book_id: int, figure_id: int) -> Call:
     return ("vectorise", {"image": files.figure_png(book_id, figure_id), "out": svg_file(book_id, figure_id)}, None)
 
 
-def keep_kind(book_id: int, figure_id: int, answer: Mapping[str, Any]) -> dict[str, Any]:
-    """The image-kind answer kept beside the picture. A kind the app does not know is still kept: the screen shows it as given."""
+def keep_kind(book_id: int, figure_id: int, answer: Mapping[str, Any], page_png: str | None = None) -> dict[str, Any]:
+    """The image-kind answer kept beside the picture, with a text picture's angle against its page (`angle_of`, when its page's picture,
+    `page_png`, is given). A kind the app does not know is still kept: the screen shows it as given."""
     if not isinstance(answer.get("kind"), str):
         raise ValueError(f"image-kind gave no kind: {dict(answer)!r}")
     rec = {
@@ -103,8 +164,11 @@ def keep_kind(book_id: int, figure_id: int, answer: Mapping[str, Any]) -> dict[s
         "colour": bool(answer.get("colour")),
         "why": answer.get("why") if isinstance(answer.get("why"), str) else None,
         "model": answer.get("model") if isinstance(answer.get("model"), str) else None,
+        "angle": angle_of(book_id, figure_id, page_png) if page_png and answer["kind"] in TEXT_KINDS else None,
     }
     _write(kind_file(book_id, figure_id), rec)
+    if rec["kind"] in TEXT_KINDS:
+        drop_drawing(book_id, figure_id)
     return rec
 
 
@@ -142,7 +206,13 @@ def measure(picture: str, drawn: str, dpi: float) -> compare.Match | None:
 
 
 def faults(kind: Mapping[str, Any] | None, vector: Mapping[str, Any] | None) -> list[str]:
-    """Why a picture is one to look at, in words: a line-art picture with no drawing yet, or a drawing that does not agree with it."""
+    """Why a picture is one to look at, in words: a line-art picture with no drawing yet, a drawing that does not agree with it, or type
+    printed at an angle, kept as a picture until type can be set so."""
+    if kind is not None and kind.get("kind") in TEXT_KINDS:
+        angle = kind.get("angle")
+        if is_type(kind) or not isinstance(angle, int | float):
+            return []
+        return [f"type printed at {abs(round(angle))}°, kept as a picture until type can be set at an angle"]
     if kind is None or not kind.get("line_art"):
         return []
     if vector is None:
@@ -157,7 +227,8 @@ def faults(kind: Mapping[str, Any] | None, vector: Mapping[str, Any] | None) -> 
 def record(f: Figure, p: Page) -> dict[str, Any]:
     """A picture as the Pictures screen lists it."""
     kind = kind_of(p.book_id, f.id)
-    vector = vector_of(p.book_id, f.id)
+    typed = is_type(kind)
+    vector = None if kind is not None and kind.get("kind") in TEXT_KINDS else vector_of(p.book_id, f.id)
     why = faults(kind, vector)
     return {
         "figure_id": f.id,
@@ -169,6 +240,7 @@ def record(f: Figure, p: Page) -> dict[str, Any]:
         "h": f.h,
         "cut": os.path.isfile(files.figure_png(p.book_id, f.id)),
         "kind": kind,
+        "typed": typed,
         "vector": vector,
         "look": bool(why),
         "why": why,

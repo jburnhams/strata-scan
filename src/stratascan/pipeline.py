@@ -762,10 +762,13 @@ class Runner:
                 p.ocr = dict(p.ocr, gate=dict(record, kind=page.kind), type=kept)
 
     def figures_in_thousandths(self, page: Page, shape: tuple[int, ...]) -> list[dict[str, Any]]:
-        """The page's pictures as a layout names them: boxes [x0, y0, x1, y1] in thousandths of the page."""
+        """The page's pictures as a layout names them: boxes [x0, y0, x1, y1] in thousandths of the page. A picture of type the read has
+        words in (`typed_boxes`) is left out: its lines are set in type with the page."""
         high, wide = shape[0], shape[1]
         with store.session() as s:
             figs = list(s.scalars(select(Figure).where(Figure.page_id == page.id)))
+        typed = {i for i, _ in self.typed_boxes(page, shape)}
+        figs = [f for f in figs if f.id not in typed]
         return [
             {
                 "box": [1000 * f.x / wide, 1000 * f.y / high, 1000 * (f.x + f.w) / wide, 1000 * (f.y + f.h) / high],
@@ -773,6 +776,39 @@ class Runner:
             }
             for f in figs
         ]
+
+    def typed_boxes(self, page: Page, shape: tuple[int, ...]) -> list[tuple[int, list[float]]]:
+        """(id, box in thousandths) of each of the page's pictures that is type to set (pictures.is_type: image-kind's `text`, level) and
+        that the page's reading has words in, TYPED_WORDS or more: those lines are set in type with the page, and the picture is not pasted
+        over them (it had doubled them: the 1874 book's pages 18 and 29). A picture of type the reading found no words in stays a picture,
+        so no print is lost."""
+        high, wide = shape[0], shape[1]
+        if not high or not wide:
+            return []
+        with store.session() as s:
+            figs = list(s.scalars(select(Figure).where(Figure.page_id == page.id)))
+        words = [
+            cast("list[Any]", w.get("box") or [])
+            for ln in cast("list[dict[str, Any]]", (page.ocr or {}).get("lines") or [])
+            for w in cast("list[dict[str, Any]]", ln.get("words") or [])
+            if str(w.get("text") or "").strip()
+        ]
+        out: list[tuple[int, list[float]]] = []
+        for f in figs:
+            if not pictures.is_type(pictures.kind_of(page.book_id, f.id)):
+                continue
+            inside = sum(
+                1
+                for b in words
+                if len(b) == 4
+                and f.x <= float(b[0]) + float(b[2]) / 2 <= f.x + f.w
+                and f.y <= float(b[1]) + float(b[3]) / 2 <= f.y + f.h
+            )
+            if inside >= TYPED_WORDS:
+                out.append(
+                    (f.id, [1000 * f.x / wide, 1000 * f.y / high, 1000 * (f.x + f.w) / wide, 1000 * (f.y + f.h) / high])
+                )
+        return out
 
     def rebuild_picture(self, page: Page) -> None:
         """A page with no text to set (`typeset`). A cover is the book photographed: kept whole, trimmed to the book (marks.book_box). Its
@@ -927,8 +963,11 @@ class Runner:
         groups = cast("dict[str, Any]", lay.get("groups") or {})
         if groups:
             shape = read_image(png).shape
-            pictures = layout.merged_figures(groups.get("figures") or [], self.figures_in_thousandths(page, shape))
-            ocr = dict(ocr, layout=dict(lay, groups=dict(groups, figures=pictures)))
+            found = layout.merged_figures(groups.get("figures") or [], self.figures_in_thousandths(page, shape))
+            # a picture the layout named over type the page sets (`typed_boxes`) is not pasted either: it would double the set lines
+            type_boxes = [b for _, b in self.typed_boxes(page, shape)]
+            found = [f for f in found if f.get("kind") == "rule" or not layout.mostly_over(f.get("box"), type_boxes)]
+            ocr = dict(ocr, layout=dict(lay, groups=dict(groups, figures=found)))
         faces = faces if faces is not None else self.book_faces(page.book_id)
         return layout.rebuild_page(png, ocr, out, dpi, typed, self.run_model, page.text, was, faces)
 
@@ -1228,7 +1267,9 @@ class Runner:
             return run(role, params, model)
 
         def find_kind(t: tuple[Figure, Page, int]) -> None:
-            pictures.keep_kind(book_id, t[0].id, ask(pictures.kind_call(book_id, t[0].id)))
+            pictures.keep_kind(
+                book_id, t[0].id, ask(pictures.kind_call(book_id, t[0].id)), files.page_png(book_id, t[1].id)
+            )
 
         def draw(t: tuple[Figure, Page, int]) -> None:
             pictures.keep_vector(book_id, t[0].id, ask(pictures.vector_call(book_id, t[0].id)), t[2])
@@ -1236,11 +1277,17 @@ class Runner:
         need = [t for t in todo if fresh or pictures.kind_of(book_id, t[0].id) is None]
         with self.queued_ahead([pictures.kind_call(book_id, f.id) for f, _, _ in need], batch=True):
             errors = self._each(book_id, need, find_kind)
+        for f, p, _ in todo:
+            k = pictures.kind_of(book_id, f.id)
+            if k is not None and k["kind"] in pictures.TEXT_KINDS and "angle" not in k:
+                # a text picture answered before its angle was measured: measured now (no model), and any drawing of it removed
+                pictures.keep_kind(book_id, f.id, k, files.page_png(book_id, p.id))
         line = [
             t
             for t in todo
             if (k := pictures.kind_of(book_id, t[0].id)) is not None
             and k["line_art"]
+            and k["kind"] not in pictures.TEXT_KINDS  # type is set with its page, never redrawn
             and (fresh or pictures.vector_of(book_id, t[0].id) is None)
         ]
         with self.queued_ahead([pictures.vector_call(book_id, f.id) for f, _, _ in line], batch=True):
@@ -1253,6 +1300,8 @@ class Runner:
     def stage_export(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
         export.write_all(book_id, lambda d, t: self._progress(book_id, done=d, total=t))
 
+
+TYPED_WORDS = 2  # words the reading has inside a picture of type for it to be set in type, not kept as a picture
 
 PICTURES = (
     2  # how a page with no text is made (rebuild_picture); 2: marks lifted off the paper, covers trimmed to the book

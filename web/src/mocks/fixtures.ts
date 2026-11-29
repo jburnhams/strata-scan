@@ -158,18 +158,24 @@ export const wardFigures: BookFigure[] = [
   { id: 50, page_id: 122, x: 480, y: 2400, w: 1800, h: 900, caption: 'Punch and the Constable', hand: true, page_position: 22, page_label: '12', image: figureLink(50) },
 ]
 
-/** The 1874 book's pictures with their kinds and drawings (`GET /api/books/1/pictures`): most engravings redrawn; the cover's coloured plate
- * and a photograph kept as pictures; one engraving's drawing to look at; the hand-drawn picture not asked yet. */
+/** The 1874 book's pictures with their kinds and drawings (`GET /api/books/1/pictures`): engravings redrawn, one of them to look at; the
+ * cover's coloured plate and a photograph kept as pictures; an advert's type set with its page, and a slanted title kept as a picture (to look
+ * at); the hand-drawn picture not asked yet. */
 export const wardPictures: PictureMatch[] = wardFigures.map(f => {
   const kind: PictureKind | null =
     f.hand ? null
     : f.page_position === 1 ? { kind: 'colour-print', group: 'illustration', line_art: false, colour: true, why: 'printed in flat colours', model: 'qwen3.5-9b-vl' }
     : f.page_position === 9 ? { kind: 'halftone', group: 'photo', line_art: false, colour: false, why: 'a photograph printed through a dot screen', model: 'qwen3.5-9b-vl' }
+    // type: set in type with its page when level (the scan's skew); printed at an angle, kept as a picture
+    : f.page_position === 2 ? { kind: 'text', group: 'other', line_art: true, colour: false, why: 'display type of an advertisement', model: 'qwen3.5-9b-vl', angle: 0.4 }
+    : f.page_position === 3 ? { kind: 'text', group: 'other', line_art: true, colour: false, why: 'a title set on a slant', model: 'qwen3.5-9b-vl', angle: -14 }
     : { kind: f.page_position === 43 ? 'wood-engraving' : 'engraving', group: 'illustration', line_art: true, colour: false, why: null, model: 'qwen3.5-9b-vl' }
+  const text = kind?.kind === 'text'
+  const typed = text && Math.abs(kind?.angle ?? 0) <= 2
   const ink = f.page_position === 43 ? 0.61 : 0.9 + (f.page_position % 9) / 100
-  const vector = kind?.line_art ? { engine: 'potrace-tones', model: 'vectorise-potrace', bytes: 180_000 + f.page_position * 9_000, nodes: 4200 + f.page_position * 37, match: { ink, ink_scan: 0.21, ink_finished: 0.2, shape: 0 } } : null
-  const why = vector && ink < 0.8 ? [`the drawing's ink agrees only ${Math.round(100 * ink)}%`] : []
-  return { figure_id: f.id, page_id: f.page_id, position: f.page_position, label: f.page_label, caption: f.caption, w: f.w, h: f.h, cut: true, kind, vector, look: why.length > 0, why }
+  const vector = kind?.line_art && !text ? { engine: 'potrace-tones', model: 'vectorise-potrace', bytes: 180_000 + f.page_position * 9_000, nodes: 4200 + f.page_position * 37, match: { ink, ink_scan: 0.21, ink_finished: 0.2, shape: 0 } } : null
+  const why = text && !typed ? ['type printed at 14°, kept as a picture until type can be set at an angle'] : vector && ink < 0.8 ? [`the drawing's ink agrees only ${Math.round(100 * ink)}%`] : []
+  return { figure_id: f.id, page_id: f.page_id, position: f.page_position, label: f.page_label, caption: f.caption, w: f.w, h: f.h, cut: true, kind, typed, vector, look: why.length > 0, why }
 })
 
 export const GB = 1e9

@@ -205,7 +205,7 @@ export const compareAllGood = http.get(at('/api/books/:id/compare'), () => HttpR
 export const runFails = http.post(at('/api/books/:id/run'), down)
 export const picturesLoading = http.get(at('/api/books/:id/pictures'), () => delay('infinite'))
 export const picturesError = http.get(at('/api/books/:id/pictures'), down)
-export const picturesNotAsked = http.get(at('/api/books/:id/pictures'), () => HttpResponse.json(wardPictures.map(p => ({ ...p, kind: null, vector: null, look: false, why: [] }))))
+export const picturesNotAsked = http.get(at('/api/books/:id/pictures'), () => HttpResponse.json(wardPictures.map(p => ({ ...p, kind: null, typed: false, vector: null, look: false, why: [] }))))
 export const picturesAllGood = http.get(at('/api/books/:id/pictures'), () => HttpResponse.json(wardPictures.map(p => ({ ...p, look: false, why: [] }))))
 
 /** Marks already made (two, one with a note), on whatever page or picture is asked about. */

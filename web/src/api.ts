@@ -88,7 +88,16 @@ export interface PageMatch {
 
 /** What kind a picture is, as strata-models' `image-kind` role said (pictures.py): one of its twenty kinds, in a group; `line_art` when it is
  * ink on paper only, which is what gets redrawn. */
-export interface PictureKind { kind: string; group: 'illustration' | 'photo' | 'other' | string; line_art: boolean; colour: boolean; why: string | null; model: string | null }
+export interface PictureKind {
+  kind: string
+  group: 'illustration' | 'photo' | 'other' | string
+  line_art: boolean
+  colour: boolean
+  why: string | null
+  model: string | null
+  /** For a picture of type (`text`): its lines' angle against its page's, in degrees; within 2 it is the scan's skew. */
+  angle?: number | null
+}
 
 /** A picture's kind and its drawing (`GET /api/books/{id}/pictures`, pictures.py): `vector` once a line-art picture has been redrawn as an
  * SVG, with its size and how well it agrees with the picture (compare.py's measure: `ink` 0 to 1). */
@@ -103,6 +112,8 @@ export interface PictureMatch {
   /** Whether the picture has been cut out of its page (only a cut picture can be asked about). */
   cut: boolean
   kind: PictureKind | null
+  /** Type set with its page (kind `text`, level): its lines are set in type by the rebuild, never redrawn as an SVG. */
+  typed: boolean
   vector: { engine: string | null; model: string | null; bytes: number; nodes: number | null; match: { ink: number; ink_scan: number; ink_finished: number; shape: number } | null } | null
   look: boolean
   why: string[]
