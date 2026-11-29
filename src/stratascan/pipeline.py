@@ -1341,7 +1341,7 @@ class Runner:
         export.write_all(book_id, lambda d, t: self._progress(book_id, done=d, total=t))
 
 
-TYPED_WORDS = 2  # words the reading has inside a picture of type for it to be set in type, not kept as a picture
+TYPED_WORDS = 1  # words the reading has inside a picture of type for it to be set in type, not kept as a picture: one, as display type is often misread (the 1874 book's page 29 read "MIQUE" and "AD LLRIOSEIL", and its two pictures were pasted over the corrected line)
 
 PICTURES = (
     2  # how a page with no text is made (rebuild_picture); 2: marks lifted off the paper, covers trimmed to the book

@@ -468,7 +468,7 @@ def keep_type_figures(groups: Mapping[str, Any], context: str, type_boxes: Seque
             for b in removed:
                 if _over(b, grown) > 0:
                     grown = [min(grown[0], b[0]), min(grown[1], b[1]), max(grown[2], b[2]), max(grown[3], b[3])]
-            f = dict(f, box=grown)
+            f = dict(f, box=grown, exact=True)
         figs.append(f)
     return dict(groups, blocks=[b for b in kept if b["lines"]], figures=figs)
 
@@ -511,7 +511,11 @@ def with_figure_pictures(groups: Mapping[str, Any], png: str, folder: str, conte
         if x1 - x0 < 2 or y1 - y0 < 2:
             out.append(f)
             continue
-        px, py, pw, ph = picture_box(png, (x0, y0, x1 - x0, y1 - y0), text)
+        # a picture kept for its type is drawn at its own box: grown to the ink around it, it reached into type set above it (the
+        # 1874 book's Helmbold advert, its lines doubled)
+        px, py, pw, ph = (
+            (x0, y0, x1 - x0, y1 - y0) if f.get("exact") else picture_box(png, (x0, y0, x1 - x0, y1 - y0), text)
+        )
         if any(
             max(0, min(px + pw, a + c) - max(px, a)) * max(0, min(py + ph, b + d) - max(py, b))
             > 0.6 * min(pw * ph, c * d)

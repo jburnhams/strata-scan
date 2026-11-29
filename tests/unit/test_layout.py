@@ -458,3 +458,19 @@ def test_a_picture_kept_for_its_type_is_widened_to_the_lines_taken_from_under_it
     assert kept["blocks"] == [{"lines": [2]}]
     assert kept["figures"][0]["box"] == [90, 90, 900, 170]  # reaches the end of the line it took
     assert kept["figures"][1]["box"] == [0, 990, 1000, 1000]
+
+
+def test_a_picture_kept_for_its_type_is_cut_at_its_own_box(tmp_path):
+    # grown to the ink around it, it reached into type set above it (the Helmbold advert's lines doubled)
+    from PIL import Image, ImageDraw
+
+    png = str(tmp_path / "p.png")
+    im = Image.new("L", (1000, 1000), 255)
+    ImageDraw.Draw(im).rectangle((100, 40, 900, 200), fill=0)  # ink running on above the picture's box
+    im.save(png)
+    pic = [90, 150, 910, 300]
+    groups = {"blocks": [{"lines": [1]}], "figures": [{"box": pic, "kind": "figure"}]}
+    kept = layout.keep_type_figures(groups, "1 b1 [100,160,900,290] TYPE", [pic])
+    assert kept["figures"][0]["exact"] is True
+    drawn = layout.with_figure_pictures(kept, png, str(tmp_path / "crops"), "")
+    assert [round(v) for v in drawn["figures"][0]["box"]] == pic  # not grown up into the ink above
