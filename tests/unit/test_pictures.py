@@ -314,9 +314,7 @@ def test_the_rebuild_sets_type_it_can_read_and_keeps_the_rest_as_pictures(fake_m
     with store.session() as s:
         first, second, third = (s.get(Page, pid) for pid in pages)
     assert [i for i, _ in run.typed_boxes(first, (H, W))] == [read]
-    assert run.figures_in_thousandths(first, (H, W)) == []  # set in type, not pasted
     assert run.typed_boxes(second, (H, W)) == []  # the reading has no words in it: kept as a picture
-    assert len(run.figures_in_thousandths(second, (H, W))) == 1
     assert run.typed_boxes(third, (H, W)) == []  # an engraving is a picture
     assert run.typed_boxes(first, (0, 0)) == []
 
@@ -326,3 +324,44 @@ def test_mostly_over():
     assert not layout.mostly_over([0, 0, 100, 100], [[90, 90, 200, 200]])
     assert not layout.mostly_over(None, [[0, 0, 1, 1]])
     assert not layout.mostly_over([5, 5, 5, 5], [[0, 0, 10, 10]])
+
+
+def test_a_picture_of_type_is_left_out_only_when_its_lines_are_set():
+    context = (
+        "1 b1 [100,100,400,140] CURIOSITIES\n2 b1 [100,160,400,200] AND ANTIQUES\n3 b2 [100,600,900,640] Body text"
+    )
+    figs = [{"box": [90, 90, 410, 210], "kind": "figure"}, {"box": [0, 990, 1000, 1000], "kind": "rule"}]
+    typ = [[90, 90, 410, 210]]
+    both = {"blocks": [{"lines": [1, 2], "role": "heading"}, {"lines": [3]}], "figures": figs}
+    assert [f["kind"] for f in layout.set_type_figures(both, context, typ)["figures"]] == ["rule"]
+    # the layout left the type's lines out (it called the region a figure): the picture stays, so no print is lost (Codex on #31)
+    alone = {"blocks": [{"lines": [3]}], "figures": figs}
+    assert len(layout.set_type_figures(alone, context, typ)["figures"]) == 2
+    assert len(layout.set_type_figures(both, context, [[500, 900, 600, 950]])["figures"]) == 2  # no line inside it
+    assert layout.set_type_figures(both, context, [])["figures"] == figs
+
+
+def test_a_page_set_with_a_picture_now_known_as_type_is_set_again(fake_models):
+    fake_models.results = {"image-kind": kind_text}
+    book, _, (page,) = make_pictures(type_block(0.0))
+    with_page_pictures(book, [page], type_block(0.0))
+    out = files.rebuilt_pdf(book, page)
+    for f in (out, out + ".json"):
+        with open(f, "w") as fh:
+            fh.write("made with the picture pasted")
+    pipeline.Runner(run_model=layout.models_run).stage_pictures(book)
+    assert not os.path.isfile(out)  # the next rebuild sets it without the picture (made() would have kept it)
+    assert not os.path.isfile(out + ".json")
+
+
+def test_the_angle_of_pure_black_and_white_type_is_found():
+    bw = np.where(type_block(10.0) < 128, 0, 255).astype(np.uint8)  # bilevel: Otsu's threshold is the ink's own value
+    assert pictures.text_angle(bw) == pytest.approx(-10.0, abs=0.5)
+
+
+def test_a_drawing_whose_files_are_gone_is_made_again(models):
+    book, (art,), _ = make_pictures(engraving())
+    pipeline.Runner(run_model=layout.models_run).stage_pictures(book)
+    os.remove(pictures.svg_file(book, art))
+    assert pictures.vector_of(book, art) is None  # not an error (Codex on #29): the listing still answers
+    assert pictures.book_records(book)[0]["vector"] is None

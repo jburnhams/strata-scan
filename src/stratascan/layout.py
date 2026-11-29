@@ -411,6 +411,26 @@ def mostly_over(box: Any, others: Sequence[Sequence[float]], share: float = 0.6)
     return False
 
 
+def set_type_figures(
+    groups: Mapping[str, Any], context: str, type_boxes: Sequence[Sequence[float]], share: float = 0.8
+) -> dict[str, Any]:
+    """The layout's groups without the pictures (laid or read) over a picture of type whose lines the layout sets: `share` of the lines
+    lying inside the type's box (by their centre, from `context`) are in its blocks. A picture of type whose lines are not set, or that
+    holds no line, stays a picture: dropping it would lose the print (Codex on strata-scan #31)."""
+    figs = cast("list[dict[str, Any]]", groups.get("figures") or [])
+    if not type_boxes or not figs:
+        return dict(groups)
+    blocks = cast("list[dict[str, list[Any]]]", groups.get("blocks") or [])
+    set_lines = {int(n) for b in blocks for n in b.get("lines") or []}
+    lines = numbered_lines(context)
+    drop: list[Sequence[float]] = []
+    for t in type_boxes:
+        inside = [n for n, b, _ in lines if t[0] <= (b[0] + b[2]) / 2 <= t[2] and t[1] <= (b[1] + b[3]) / 2 <= t[3]]
+        if inside and sum(n in set_lines for n in inside) >= share * len(inside):
+            drop.append(t)
+    return dict(groups, figures=[f for f in figs if f.get("kind") == "rule" or not mostly_over(f.get("box"), drop)])
+
+
 def with_figure_pictures(groups: Mapping[str, Any], png: str, folder: str, context: str = "") -> dict[str, Any]:
     """The layout's groups with each picture (not a rule) given its own cut (`cut_picture`, a JPEG in `folder`), which page-build draws as
     given: its own crops were lossless grey, so a hand-coloured plate lost its colour and a page with a plate weighed megabytes. Its box is
@@ -518,8 +538,10 @@ def rebuild_page(
     corrected: str | None = None,
     was: Mapping[str, Any] | None = None,
     faces: list[str] | None = None,
+    type_boxes: Sequence[Sequence[float]] = (),
 ) -> list[str]:
-    """The page set again as a PDF with real text at `out`, from its stored layout (`ocr["layout"]["groups"]`). `typed` is a person's text:
+    """The page set again as a PDF with real text at `out`, from its stored layout (`ocr["layout"]["groups"]`). `type_boxes` are pictures of
+    type (thousandths): each is left out when its lines are set (`set_type_figures`), so they are not doubled. `typed` is a person's text:
     it goes in as it stands, so a page whose typed lines are not the printed ones cannot be set line for line. `corrected` is the page's
     corrected text, whose words put misread ones right (`with_corrected`). `faces` is the book's font shortlist, so none is asked for; the answer is the
     shortlist the fit used (`proposed`). `was` is the OCR answer the layout was read from, when `ocr` is that answer tidied."""
@@ -549,7 +571,7 @@ def rebuild_page(
         "page-build",
         {
             "ocr": base,
-            "groups": with_figure_pictures(groups, png, crops, context),
+            "groups": with_figure_pictures(set_type_figures(groups, context, type_boxes), png, crops, context),
             "texts": texts,
             "font_fit": dict(fit),
             "image": png,

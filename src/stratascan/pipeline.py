@@ -762,13 +762,11 @@ class Runner:
                 p.ocr = dict(p.ocr, gate=dict(record, kind=page.kind), type=kept)
 
     def figures_in_thousandths(self, page: Page, shape: tuple[int, ...]) -> list[dict[str, Any]]:
-        """The page's pictures as a layout names them: boxes [x0, y0, x1, y1] in thousandths of the page. A picture of type the read has
-        words in (`typed_boxes`) is left out: its lines are set in type with the page."""
+        """The page's pictures as a layout names them: boxes [x0, y0, x1, y1] in thousandths of the page. Pictures of type among them are
+        left out at the drawing, once their lines are known to be set (`typed_boxes`, layout.set_type_figures)."""
         high, wide = shape[0], shape[1]
         with store.session() as s:
             figs = list(s.scalars(select(Figure).where(Figure.page_id == page.id)))
-        typed = {i for i, _ in self.typed_boxes(page, shape)}
-        figs = [f for f in figs if f.id not in typed]
         return [
             {
                 "box": [1000 * f.x / wide, 1000 * f.y / high, 1000 * (f.x + f.w) / wide, 1000 * (f.y + f.h) / high],
@@ -964,12 +962,13 @@ class Runner:
         if groups:
             shape = read_image(png).shape
             found = layout.merged_figures(groups.get("figures") or [], self.figures_in_thousandths(page, shape))
-            # a picture the layout named over type the page sets (`typed_boxes`) is not pasted either: it would double the set lines
-            type_boxes = [b for _, b in self.typed_boxes(page, shape)]
-            found = [f for f in found if f.get("kind") == "rule" or not layout.mostly_over(f.get("box"), type_boxes)]
             ocr = dict(ocr, layout=dict(lay, groups=dict(groups, figures=found)))
+            # pictures of type are not pasted over their set lines (it had doubled them): left out at the drawing when the layout sets them
+            type_boxes = [b for _, b in self.typed_boxes(page, shape)]
+        else:
+            type_boxes = []
         faces = faces if faces is not None else self.book_faces(page.book_id)
-        return layout.rebuild_page(png, ocr, out, dpi, typed, self.run_model, page.text, was, faces)
+        return layout.rebuild_page(png, ocr, out, dpi, typed, self.run_model, page.text, was, faces, type_boxes)
 
     def book_faces(self, book_id: int) -> list[str] | None:
         """The book's font shortlist (`sample_faces`): the proposer's answers for a sample of its pages, which font-match reads every face
@@ -1266,10 +1265,19 @@ class Runner:
             role, params, model = role_call
             return run(role, params, model)
 
+        def unset_if_changed(page: Page, was: bool, kind: Mapping[str, Any]) -> None:
+            # a picture now type (or no longer) changes how its page is set: its finished page is removed, so the next rebuild sets it
+            # again rather than keep the old one, pasted type and all (made(); Codex on #31)
+            if pictures.is_type(kind) != was:
+                out = files.rebuilt_pdf(book_id, page.id)
+                files.remove(out, out + ".json")
+
         def find_kind(t: tuple[Figure, Page, int]) -> None:
-            pictures.keep_kind(
+            was = pictures.is_type(pictures.kind_of(book_id, t[0].id))
+            k = pictures.keep_kind(
                 book_id, t[0].id, ask(pictures.kind_call(book_id, t[0].id)), files.page_png(book_id, t[1].id)
             )
+            unset_if_changed(t[1], was, k)
 
         def draw(t: tuple[Figure, Page, int]) -> None:
             pictures.keep_vector(book_id, t[0].id, ask(pictures.vector_call(book_id, t[0].id)), t[2])
@@ -1280,8 +1288,9 @@ class Runner:
         for f, p, _ in todo:
             k = pictures.kind_of(book_id, f.id)
             if k is not None and k["kind"] in pictures.TEXT_KINDS and "angle" not in k:
-                # a text picture answered before its angle was measured: measured now (no model), and any drawing of it removed
-                pictures.keep_kind(book_id, f.id, k, files.page_png(book_id, p.id))
+                # a text picture answered before its angle was measured: measured now (no model), and any drawing of it removed. Its
+                # page was set with it pasted: set again by the next rebuild
+                unset_if_changed(p, False, pictures.keep_kind(book_id, f.id, k, files.page_png(book_id, p.id)))
         line = [
             t
             for t in todo

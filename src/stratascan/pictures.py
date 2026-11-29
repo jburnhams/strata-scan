@@ -66,7 +66,10 @@ def vector_file(book_id: int, figure_id: int) -> str:
 
 def _read(path: str, *sources: str) -> dict[str, Any] | None:
     """A kept JSON file, when it is there, of this VERSION, and no older than every source."""
-    if not compare.newer(path, *sources):
+    try:
+        if not compare.newer(path, *sources):
+            return None
+    except OSError:  # a source gone (a drawing's SVG removed): what was kept is stale, to be made again (Codex on #29)
         return None
     try:
         with open(path, encoding="utf-8") as f:
@@ -104,7 +107,9 @@ def text_angle(gray: np.ndarray) -> float:
         cv2.resize(a, (max(1, round(a.shape[1] * s)), max(1, round(a.shape[0] * s))), interpolation=cv2.INTER_AREA)
     )
     t, _ = cv2.threshold(a, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    ink = (a < t).astype(np.float32)
+    ink = (a <= t).astype(
+        np.float32
+    )  # with <, a picture of pure black and white (its threshold the ink's own value) had no ink
     if ink.sum() == 0:
         return 0.0
     h, w = ink.shape
