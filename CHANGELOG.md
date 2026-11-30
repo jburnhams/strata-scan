@@ -9,6 +9,7 @@ Jonathan: "i'd much rather we used proper text and compromised on correct face /
 - `src/stratascan/pipeline.py`: `set_keeping_type` removed (a page whose type failed the gate was set again with its pictures of type kept as pictures); **new** `type_readings`: each picture of type is read by the text model from its own cut (layout.read_params), and its lines are set as that reading says. `rebuild_calls` plans those reads, so they go in the rebuild's bulk call (every Claude call batched).
 - `src/stratascan/layout.py`: `keep_type_figures` and the `exact` cut removed; **new** `type_texts` (a picture of type's lines take its own reading, one for one, or shared out in order; ornate display type misread by Tesseract, the Helmbold advert's PERFUMERY read "PHRF" and "VEE aaa", is too unlike for `with_corrected` to put right); `rebuild_page` takes `type_readings` in place of `keep_type` (a person's text still wins).
 - `tests/utils/page_build.py`: `models(readings)`, the stand-in answering a picture's read; `tests/unit/test_pictures.py`, `tests/unit/test_layout.py`.
+- Review (Codex on #35): a picture's reading takes the place of the words across its width only (**new** `layout._crop_span`, words placed along the line by their letters), so "GOODS" read alone keeps "TOYS AND FANCY", and two pictures sharing a line each put their own part; a kept word a reading repeats at its edge is set once.
 
 ## 2026-11-29
 

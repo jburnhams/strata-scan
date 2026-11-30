@@ -465,9 +465,8 @@ def test_rebuild_page_sets_the_type_from_its_pictures_reading_and_not_the_pictur
     )
     sent = run.calls[-1][1]
     assert sent["groups"]["figures"] == []  # set in type: neither picture pasted
-    assert {"n": 1, "text": "CURIOSITIES"} in sent["texts"][
-        "lines"
-    ]  # the line both pictures hold: the last reading of it
+    # each picture its own part of the line, the word the first reading ran on to set once
+    assert {"n": 1, "text": "ANTIQUITIES AND CURIOSITIES"} in sent["texts"]["lines"]
     layout.rebuild_page(
         png,
         ocr,
@@ -488,3 +487,23 @@ def test_a_word_of_display_type_cut_from_a_longer_line_is_that_lines():
     assert layout.type_lines(context, [goods], goods) == [1]
     groups = {"blocks": [{"lines": [1, 2]}], "figures": [{"box": goods, "kind": "figure"}]}
     assert layout.set_type_figures(groups, context, [goods])["figures"] == []  # set in type: not pasted over its line
+
+
+def test_a_pictures_reading_takes_the_place_of_its_part_of_a_line_only():
+    # Codex on #35: "GOODS" read alone must not take the place of "TOYS AND FANCY GOODS"
+    context = "1 b1 [100,300,900,380] TOYS AND FANCY G00DS\n2 b1 [100,600,900,640] Body"
+    goods = [700, 295, 905, 385]
+    got = layout.type_texts({"lines": []}, context, [goods], ["GOODS"])
+    assert got["lines"] == [{"n": 1, "text": "TOYS AND FANCY GOODS"}]
+    # two pictures sharing a line, the word between them kept
+    got = layout.type_texts({"lines": []}, SPANNING, [LEFT, RIGHT], ["ANTIQUITIES", "CURIOSITIES"])
+    assert got["lines"] == [{"n": 1, "text": "ANTIQUITIES AND CURIOSITIES"}]
+    # a picture across the whole line takes all of it
+    got = layout.type_texts({"lines": []}, context, [[90, 290, 910, 390]], ["TOYS AND FANCY GOODS,"])
+    assert got["lines"] == [{"n": 1, "text": "TOYS AND FANCY GOODS,"}]
+
+
+def test_a_reading_where_no_word_falls_goes_in_its_place():
+    assert layout._crop_span(["AB", "CD"], [0, 0, 100, 10], [90, 0, 99, 10]) == (2, 2)  # past the last word's middle
+    assert layout._crop_span([], [0, 0, 100, 10], [0, 0, 50, 10]) == (0, 0)
+    assert layout._crop_span(["AB"], [0, 0, 0, 10], [0, 0, 50, 10]) == (0, 1)

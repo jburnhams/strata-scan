@@ -457,24 +457,71 @@ def set_type_figures(
     return dict(groups, figures=[f for f in figs if f.get("kind") == "rule" or not mostly_over(f.get("box"), drop)])
 
 
+def _crop_span(words: Sequence[str], line: Sequence[float], box: Sequence[float]) -> tuple[int, int]:
+    """The words of a line (by where each one's middle falls along it, counted in characters) that lie across a picture's width: (first,
+    after last). A line's words have no boxes here, so their places are reckoned from the line's box and the letters before them."""
+    lw = line[2] - line[0]
+    if lw <= 0 or not words:
+        return 0, len(words)
+    a, b = (box[0] - line[0]) / lw, (box[2] - line[0]) / lw
+    total = sum(len(w) for w in words) + max(0, len(words) - 1)
+    at = 0
+    inside: list[int] = []
+    for i, w in enumerate(words):
+        mid = (at + len(w) / 2) / max(1, total)
+        if a <= mid <= b:
+            inside.append(i)
+        at += len(w) + 1
+    if not inside:  # no word's middle in it: the place it would go
+        k = sum(1 for i, w in enumerate(words) if (sum(len(x) + 1 for x in words[:i]) + len(w) / 2) / max(1, total) < a)
+        return k, k
+    return inside[0], inside[-1] + 1
+
+
 def type_texts(
     texts: Mapping[str, Any], context: str, type_boxes: Sequence[Sequence[float]], readings: Sequence[str]
 ) -> dict[str, Any]:
     """page-text-fix's answer with the lines of each picture of type (`type_lines`) put as that picture's own reading says (`readings`, in
     the order of `type_boxes`: the text model reading the picture cut from the page, ornate display type the page's reading misread:
-    the Helmbold advert's PERFUMERY read "PHRF" and "VEE aaa", too unlike for `with_corrected` to put right). Its lines top to bottom
-    take the reading's lines one for one when there are as many; otherwise the reading's lines are shared among them in order, so every
-    word is set once. A picture whose reading is empty keeps its lines as they were."""
-    lines = {n: b for n, b, _ in numbered_lines(context)}
+    the Helmbold advert's PERFUMERY read "PHRF" and "VEE aaa", too unlike for `with_corrected` to put right). Its lines top to bottom take
+    the reading's lines one for one when there are as many, else shared among them in order. On each line the reading takes the place of
+    the words across the picture's width only (`_crop_span`), so a picture cut from part of a line keeps the rest ("GOODS" of "TOYS AND
+    FANCY GOODS"), and two pictures sharing a line each put their own part ("ANTIQUITIES" and "CURIOSITIES" round "AND"; Codex on #35).
+    A picture whose reading is empty leaves its lines as they were."""
+    lines = {n: (b, t) for n, b, t in numbered_lines(context)}
     fixed = {int(x["n"]): str(x["text"]) for x in cast("list[dict[str, Any]]", texts.get("lines") or [])}
+    parts: dict[int, list[tuple[Sequence[float], str]]] = {}
     for box, reading in zip(type_boxes, readings, strict=True):
         got = [ln.strip() for ln in reading.splitlines() if ln.strip()]
-        inside = sorted(type_lines(context, type_boxes, box), key=lambda n: (lines[n][1], lines[n][0]))
+        inside = sorted(type_lines(context, type_boxes, box), key=lambda n: (lines[n][0][1], lines[n][0][0]))
         if not got or not inside:
             continue
         for i, n in enumerate(inside):  # an even share of the reading's lines each, in order
             lo, hi = i * len(got) // len(inside), (i + 1) * len(got) // len(inside)
-            fixed[n] = " ".join(got[lo:hi])
+            if hi > lo:
+                parts.setdefault(n, []).append((box, " ".join(got[lo:hi])))
+    for n, given in parts.items():
+        line, said = lines[n]
+        words = fixed.get(n, said).split()
+        spans = sorted((*_crop_span(words, line, box), text) for box, text in given)
+        out: list[str] = []
+        at = 0
+        # all placed on the line's words as they were, left to right; an overlap is the earlier's
+        for i, j, text in spans:
+            if i < at:
+                continue
+            gap, said_here = words[at:i], text.split()
+            # a reading may run a word past its picture's edge ("ANTIQUITIES AND" over "AND"): a kept word it repeats is not set twice
+            while gap and out and letters(gap[0]) == letters(out[-1]):
+                gap = gap[1:]
+            while gap and said_here and letters(gap[-1]) == letters(said_here[0]):
+                gap = gap[:-1]
+            out += gap + said_here
+            at = j
+        rest = words[at:]
+        while rest and out and letters(rest[0]) == letters(out[-1]):
+            rest = rest[1:]
+        fixed[n] = " ".join(out + rest)
     return dict(texts, lines=[{"n": n, "text": t} for n, t in sorted(fixed.items())])
 
 
