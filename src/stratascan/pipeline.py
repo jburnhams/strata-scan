@@ -389,12 +389,12 @@ class Runner:
                 continue
             calls.append(("vision-language", layout.text_params(png, context), layout.TEXT_MODEL))
             calls.append(("vision-language", layout.read_params(png), layout.TEXT_MODEL))
-            if not p.text_edited:  # each picture of type read from its own cut (type_readings)
+            if not p.text_edited:  # each picture of type's lines read from their own cut (type_readings)
                 gray = cv2.imread(png, cv2.IMREAD_GRAYSCALE)
-                for fid, _ in self.typed_boxes(p, gray.shape if gray is not None else (0, 0)):
-                    fig = files.figure_png(p.book_id, fid)
-                    if os.path.isfile(fig):
-                        calls.append(("vision-language", layout.read_params(fig), layout.TEXT_MODEL))
+                found = self.typed_boxes(p, gray.shape if gray is not None else (0, 0))
+                for path in dict.fromkeys(self.type_reads(p, png, context, found)):  # a shared crop asked once
+                    if path is not None:
+                        calls.append(("vision-language", layout.read_params(path), layout.TEXT_MODEL))
         return calls
 
     def stage_import(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
@@ -767,21 +767,46 @@ class Runner:
                 kept = {"faces": used, "plain": plain, "asked": faces is None}
                 p.ocr = dict(p.ocr, gate=dict(record, kind=page.kind), type=kept)
 
-    def type_readings(self, page: Page, boxes: list[tuple[int, list[float]]]) -> list[str]:
-        """Each picture of type read by the text model from its own cut (layout.read_params, planned ahead in bulk by `rebuild_calls`): its
-        ornate display type, which the page's reading misreads, read again where it stands alone. Empty where it cannot be read."""
+    def type_reads(self, page: Page, png: str, context: str, boxes: list[tuple[int, list[float]]]) -> list[str | None]:
+        """For each picture of type, the picture of its lines cut whole from the page (`layout.type_crop`, written once to crops/; None where
+        it holds no line): what the text model reads for it, the same file whether the call is planned (`rebuild_calls`) or made."""
+        out: list[str | None] = []
+        img = None
+        crops = layout.type_crops(context, [b for _, b in boxes])
+        for crop in crops:
+            if crop is None:
+                out.append(None)
+                continue
+            # pictures sharing a crop (type_crops) share its file, so it is read once
+            first = next(f for (f, _), c in zip(boxes, crops, strict=True) if c == crop)
+            path = files.path(page.book_id, "crops", f"type-{page.id}-{first}.png")
+            # written each time: the page may have been drawn again since; the same page makes the same file
+            img = read_image(png) if img is None else img
+            h, w = img.shape[:2]
+            pad = 0.004  # a hair round the lines: their boxes are tight to the ink
+            x0, y0 = max(0, round((crop[0] / 1000 - pad) * w)), max(0, round((crop[1] / 1000 - pad) * h))
+            x1, y1 = min(w, round((crop[2] / 1000 + pad) * w)), min(h, round((crop[3] / 1000 + pad) * h))
+            cv2.imwrite(path, img[y0:y1, x0:x1])
+            out.append(path)
+        return out
+
+    def type_readings(self, page: Page, png: str, context: str, boxes: list[tuple[int, list[float]]]) -> list[str]:
+        """Each picture of type's lines read by the text model from their own cut (`type_reads`, layout.read_params; planned ahead in bulk
+        by `rebuild_calls`): its ornate display type, which the page's reading misreads, read again where it stands alone. Empty where it
+        cannot be read."""
         out: list[str] = []
-        for fid, _ in boxes:
-            png = files.figure_png(page.book_id, fid)
-            if self.run_model is None or not os.path.isfile(png):
+        for path in self.type_reads(page, png, context, boxes):
+            if self.run_model is None or path is None:
                 out.append("")
                 continue
             try:
                 out.append(
-                    str(self.run_model("vision-language", layout.read_params(png), layout.TEXT_MODEL).get("text") or "")
+                    str(
+                        self.run_model("vision-language", layout.read_params(path), layout.TEXT_MODEL).get("text") or ""
+                    )
                 )
             except layout.LayoutError as e:
-                log.warning("page %s: picture %s not read: %s", page.id, fid, e)
+                log.warning("page %s: its type not read: %s", page.id, e)
                 out.append("")
         return out
 
@@ -991,7 +1016,10 @@ class Runner:
             # and their lines are set as each picture's own reading says (Jonathan, 2026-11-29: real text always, never an image of text)
             found_type = self.typed_boxes(page, shape)
             type_boxes = [b for _, b in found_type]
-            readings = self.type_readings(page, found_type) if typed is None else []
+            readings = []
+            if typed is None and found_type and self.run_model is not None:
+                context = layout.numbered(layout.settled(ocr, was, self.run_model), self.run_model)
+                readings = self.type_readings(page, png, context, found_type)
         else:
             type_boxes, readings = [], []
         faces = faces if faces is not None else self.book_faces(page.book_id)

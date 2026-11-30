@@ -430,7 +430,9 @@ def test_type_is_set_from_its_pictures_own_reading_and_the_picture_is_not_pasted
         page = s.get(Page, page_id)
     # the picture read alone: what an ornate face misread by Tesseract reads as (here a word the scan's line lacks, to see it used)
     run = pipeline.Runner(
-        correct=None, reread=None, run_model=models({files.figure_png(book, fig): "GOLDEN HAIR FLUID"})
+        correct=None,
+        reread=None,
+        run_model=models({files.path(book, "crops", f"type-{page_id}-{fig}.png"): "GOLDEN HAIR FLUID"}),
     )
     png = files.page_png(book, page_id)
     _, tidy = run.tidied(page, png)
@@ -455,6 +457,6 @@ def test_the_reads_of_pictures_of_type_are_planned_ahead(tmp_path, fake_models, 
     with store.session() as s:
         page = s.get(Page, page_id)
     calls = pipeline.Runner(run_model=layout.models_run).rebuild_calls([page])
-    reads = [c for c in calls if c[1].get("image") == files.figure_png(book, fig)]
+    reads = [c for c in calls if c[1].get("image") == files.path(book, "crops", f"type-{page_id}-{fig}.png")]
     assert len(reads) == 1
     assert reads[0][0] == "vision-language"

@@ -426,60 +426,6 @@ def test_a_line_of_type_across_two_pictures_belongs_to_both():
     assert layout.set_type_figures(groups, SPANNING, [LEFT, RIGHT])["figures"] == []  # neither pasted over the set line
 
 
-def test_the_lines_of_a_picture_of_type_take_its_own_reading():
-    # the Helmbold advert: its PERFUMERY read "PHRF" and "VEE aaa", too unlike for with_corrected; the picture read alone is right
-    context = (
-        "1 b1 [100,100,900,160] PHRF VEE aaa\n2 b1 [100,170,900,220] SOAPS POMADUS\n3 b1 [100,600,900,640] Body text"
-    )
-    pic = [90, 90, 910, 230]
-    texts = {"lines": [{"n": 2, "text": "SOAPS POMADES"}, {"n": 3, "text": "Body text."}]}
-    got = layout.type_texts(texts, context, [pic], ["PERFUMERY,\nSOAPS, POMADES,"])
-    assert got["lines"] == [
-        {"n": 1, "text": "PERFUMERY,"},
-        {"n": 2, "text": "SOAPS, POMADES,"},
-        {"n": 3, "text": "Body text."},
-    ]
-    # more lines read than set: shared out in order, every word set once
-    got = layout.type_texts({"lines": []}, context, [pic], ["FRENCH,\nPERFUMERY,\nSOAPS, POMADES,"])
-    assert [x["text"] for x in got["lines"]] == ["FRENCH,", "PERFUMERY, SOAPS, POMADES,"]
-    assert layout.type_texts(texts, context, [pic], [""]) == texts  # a picture that could not be read keeps its lines
-
-
-def test_rebuild_page_sets_the_type_from_its_pictures_reading_and_not_the_picture(tmp_path):
-    from PIL import Image
-
-    png = str(tmp_path / "p.png")
-    Image.new("RGB", (1000, 1000), "white").save(png)
-    figs = [{"box": LEFT, "kind": "figure"}, {"box": RIGHT, "kind": "figure"}]
-    ocr = {**OCR, "layout": {"groups": {"blocks": [{"lines": [1, 2]}], "figures": figs}}}
-    run = run_with(**{"page-build": {"text": SPANNING}, "font-match": {}, "vision-language": {"json": {"lines": []}}})
-    layout.rebuild_page(
-        png,
-        ocr,
-        str(tmp_path / "o.pdf"),
-        300,
-        None,
-        run,
-        type_boxes=[LEFT, RIGHT],
-        type_readings=["ANTIQUITIES AND", "CURIOSITIES"],
-    )
-    sent = run.calls[-1][1]
-    assert sent["groups"]["figures"] == []  # set in type: neither picture pasted
-    # each picture its own part of the line, the word the first reading ran on to set once
-    assert {"n": 1, "text": "ANTIQUITIES AND CURIOSITIES"} in sent["texts"]["lines"]
-    layout.rebuild_page(
-        png,
-        ocr,
-        str(tmp_path / "o.pdf"),
-        300,
-        "ANTIQUITIES AND CURIOSITIES\nCoins, Medals, Minerals",
-        run,
-        type_boxes=[LEFT, RIGHT],
-        type_readings=["X", "Y"],
-    )
-    assert all(x["text"] not in ("X", "Y") for x in run.calls[-1][1]["texts"]["lines"])  # a person's text wins
-
-
 def test_a_word_of_display_type_cut_from_a_longer_line_is_that_lines():
     # the 1874 book's page 35: "GOODS" cut as a picture from "TOYS AND FANCY GOODS"; doubled in both modes
     context = "1 b1 [100,300,900,380] TOYS AND FANCY GOODS\n2 b1 [100,600,900,640] Body"
@@ -489,21 +435,69 @@ def test_a_word_of_display_type_cut_from_a_longer_line_is_that_lines():
     assert layout.set_type_figures(groups, context, [goods])["figures"] == []  # set in type: not pasted over its line
 
 
-def test_a_pictures_reading_takes_the_place_of_its_part_of_a_line_only():
-    # Codex on #35: "GOODS" read alone must not take the place of "TOYS AND FANCY GOODS"
-    context = "1 b1 [100,300,900,380] TOYS AND FANCY G00DS\n2 b1 [100,600,900,640] Body"
-    goods = [700, 295, 905, 385]
-    got = layout.type_texts({"lines": []}, context, [goods], ["GOODS"])
-    assert got["lines"] == [{"n": 1, "text": "TOYS AND FANCY GOODS"}]
-    # two pictures sharing a line, the word between them kept
-    got = layout.type_texts({"lines": []}, SPANNING, [LEFT, RIGHT], ["ANTIQUITIES", "CURIOSITIES"])
-    assert got["lines"] == [{"n": 1, "text": "ANTIQUITIES AND CURIOSITIES"}]
-    # a picture across the whole line takes all of it
-    got = layout.type_texts({"lines": []}, context, [[90, 290, 910, 390]], ["TOYS AND FANCY GOODS,"])
-    assert got["lines"] == [{"n": 1, "text": "TOYS AND FANCY GOODS,"}]
+# the Helmbold advert's lower half (the 1874 book's page 36), as the reader numbered it: PERFUMERY split in two pieces, garbled
+HELMBOLD = (
+    "12 b1 [201,666,903,690] ATKINSON'SLUBIN'S and LETCHFORD'S\n13 b1 [359,695,521,714] PHRF\n"
+    "14 b1 [576,693,749,715] VEE aaa\n15 b1 [449,722,658,730] SOLE AGENT FOR THE\n16 b1 [278,720,813,770] Golde en Hair Pluid,\n"
+    "17 b1 [276,809,829,829] Patronage of the Public is Respectfully Solicited.\n30 b2 [100,950,900,980] Body below"
+)
+LOWER = [135, 626, 920, 860]
 
 
-def test_a_reading_where_no_word_falls_goes_in_its_place():
-    assert layout._crop_span(["AB", "CD"], [0, 0, 100, 10], [90, 0, 99, 10]) == (2, 2)  # past the last word's middle
-    assert layout._crop_span([], [0, 0, 100, 10], [0, 0, 50, 10]) == (0, 0)
-    assert layout._crop_span(["AB"], [0, 0, 0, 10], [0, 0, 50, 10]) == (0, 1)
+def test_a_pictures_lines_take_its_reading_by_likeness_in_order():
+    reading = (
+        "ATKINSON'S LUBIN'S and LETCHFORD'S\nPERFUMERY.\nSOLE AGENT FOR THE\nGolden Hair Fluid,\n"
+        "Patronage of the Publiic is Respectfully Solicited."
+    )
+    got = {x["n"]: x["text"] for x in layout.type_texts({"lines": []}, HELMBOLD, [LOWER], [reading])["lines"]}
+    assert got[13] == "PERFUMERY."  # one reading line for the pieces of one printed line: on the first,
+    assert got[14] == ""  # the rest emptied
+    assert (
+        got[16] == "Golden Hair Fluid,"
+    )  # by its middle it follows SOLE AGENT, though its tall capitals start above it
+    assert 17 not in got  # near the same as the reading: kept, the reading's typo ("Publiic") not taken
+    assert 30 not in got  # outside the picture's lines
+
+
+def test_a_reading_that_cannot_be_placed_is_not_shared_out():
+    # two lines read where three garbled ones stand, none alike: left as they were (shared out, they put lines in the wrong places)
+    context = "1 b1 [100,100,900,140] Xq zz\n2 b1 [100,200,900,240] Wv yy\n3 b1 [100,300,900,340] Rr tt"
+    got = layout.type_texts({"lines": []}, context, [[90, 90, 910, 350]], ["ONE LINE\nANOTHER"])
+    assert got["lines"] == []
+    assert layout.type_texts({"lines": [{"n": 1, "text": "Xq"}]}, context, [[90, 90, 910, 350]], [""])["lines"] == [
+        {"n": 1, "text": "Xq"}
+    ]
+
+
+def test_two_pictures_sharing_a_printed_line_are_read_once_as_the_whole_line():
+    # the 1874 book's page 29: "MIQUE" and "AD LLRIOSEIL", two pieces of one printed line, a picture over each
+    context = "6 b1 [170,232,247,292] MIQUE\n7 b1 [443,231,795,293] AD LLRIOSEIL\n8 b1 [100,400,900,440] Body"
+    left, right = [160, 225, 420, 300], [430, 225, 800, 300]
+    crops = layout.type_crops(context, [left, right])
+    assert crops[0] == crops[1] == [170, 231, 795, 293]  # the whole printed line, both pieces
+    got = layout.type_texts({"lines": []}, context, [left, right], ["ANTIQUITIES AND CURIOSITIES"] * 2)
+    assert got["lines"] == [{"n": 6, "text": "ANTIQUITIES AND CURIOSITIES"}, {"n": 7, "text": ""}]
+    assert layout.crop_lines(context, crops[0]) == [6, 7]
+    assert layout.type_crop(context, [left], [0, 0, 10, 10]) is None
+
+
+def test_rebuild_page_sets_the_type_from_its_reading_and_not_the_picture(tmp_path):
+    from PIL import Image
+
+    png = str(tmp_path / "p.png")
+    Image.new("RGB", (1000, 1000), "white").save(png)
+    figs = [{"box": LEFT, "kind": "figure"}, {"box": RIGHT, "kind": "figure"}]
+    ocr = {**OCR, "layout": {"groups": {"blocks": [{"lines": [1, 2]}], "figures": figs}}}
+    run = run_with(**{"page-build": {"text": SPANNING}, "font-match": {}, "vision-language": {"json": {"lines": []}}})
+    whole = "ANTIQUITIES AND CURIOSITIES OF ALL KINDS"  # alike, not the same: taken
+    layout.rebuild_page(
+        png, ocr, str(tmp_path / "o.pdf"), 300, None, run, type_boxes=[LEFT, RIGHT], type_readings=[whole] * 2
+    )
+    sent = run.calls[-1][1]
+    assert sent["groups"]["figures"] == []  # set in type: neither picture pasted
+    assert {"n": 1, "text": whole} in sent["texts"]["lines"]
+    typed = "ANTIQUITIES AND CURIOSITIES\nCoins, Medals, Minerals"
+    layout.rebuild_page(
+        png, ocr, str(tmp_path / "o.pdf"), 300, typed, run, type_boxes=[LEFT, RIGHT], type_readings=["X", "Y"]
+    )
+    assert all(x["text"] not in ("X", "Y") for x in run.calls[-1][1]["texts"]["lines"])  # a person's text wins
