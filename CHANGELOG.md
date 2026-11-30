@@ -2,6 +2,15 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-11-30
+
+**Type is always set as text: the picture fallback removed, and each picture of type read on its own (branch `type-always-text`)**
+Jonathan: "i'd much rather we used proper text and compromised on correct face / sizing so it fits than fall back to an image of text only". Reverses #32 and #33's fallback; strata-models #186 now keeps every line inside the page's text (condensed, then smaller), which is the compromise on face and size.
+- `src/stratascan/pipeline.py`: `set_keeping_type` removed (a page whose type failed the gate was set again with its pictures of type kept as pictures); **new** `type_readings`: each picture of type is read by the text model from its own cut (layout.read_params), and its lines are set as that reading says. `rebuild_calls` plans those reads, so they go in the rebuild's bulk call (every Claude call batched).
+- `src/stratascan/layout.py`: `keep_type_figures` and the `exact` cut removed; **new** `type_texts` (a picture of type's lines take its own reading, one for one, or shared out in order; ornate display type misread by Tesseract, the Helmbold advert's PERFUMERY read "PHRF" and "VEE aaa", is too unlike for `with_corrected` to put right); `rebuild_page` takes `type_readings` in place of `keep_type` (a person's text still wins).
+- `tests/utils/page_build.py`: `models(readings)`, the stand-in answering a picture's read; `tests/unit/test_pictures.py`, `tests/unit/test_layout.py`.
+- Review (Codex on #35): a picture's reading takes the place of the words across its width only (**new** `layout._crop_span`, words placed along the line by their letters), so "GOODS" read alone keeps "TOYS AND FANCY", and two pictures sharing a line each put their own part; a kept word a reading repeats at its edge is set once.
+
 ## 2026-11-29
 
 **A word of display type cut from a longer line belongs to that line (branch `type-lines-short-pictures`)**

@@ -389,6 +389,12 @@ class Runner:
                 continue
             calls.append(("vision-language", layout.text_params(png, context), layout.TEXT_MODEL))
             calls.append(("vision-language", layout.read_params(png), layout.TEXT_MODEL))
+            if not p.text_edited:  # each picture of type read from its own cut (type_readings)
+                gray = cv2.imread(png, cv2.IMREAD_GRAYSCALE)
+                for fid, _ in self.typed_boxes(p, gray.shape if gray is not None else (0, 0)):
+                    fig = files.figure_png(p.book_id, fid)
+                    if os.path.isfile(fig):
+                        calls.append(("vision-language", layout.read_params(fig), layout.TEXT_MODEL))
         return calls
 
     def stage_import(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
@@ -748,10 +754,6 @@ class Runner:
             verdict, fixed, also = self.set_from_rows(page, ocr, gray, png, out, dpi, again, verdict)
             if not verdict.passed:
                 verdict, also = self.set_from_reader(page, png, out, dpi, again, verdict, also)
-            if not verdict.passed and self.typed_boxes(page, gray.shape):
-                # its pictures of type could not be set well by any route: kept as pictures, their lines not set under them (Jonathan,
-                # 2026-11-29: "try type but give up if cant fit it well")
-                verdict, also = self.set_keeping_type(page, ocr, png, out, dpi, was, faces, again, verdict, also)
         with store.session() as s:
             p = s.get(Page, page.id)
             if p is not None and p.ocr is not None:
@@ -765,29 +767,23 @@ class Runner:
                 kept = {"faces": used, "plain": plain, "asked": faces is None}
                 p.ocr = dict(p.ocr, gate=dict(record, kind=page.kind), type=kept)
 
-    def set_keeping_type(
-        self,
-        page: Page,
-        ocr: dict[str, Any],
-        png: str,
-        out: str,
-        dpi: int,
-        was: dict[str, Any] | None,
-        faces: list[str] | None,
-        again: str | None,
-        verdict: gate.Verdict,
-        also: tuple[str, ...],
-    ) -> tuple[gate.Verdict, tuple[str, ...]]:
-        """The page set from its first layout with its pictures of type kept as pictures and their lines left unset (`layout.keep_type_figures`):
-        what is kept when setting that type failed the gate by every route. The type is then the scan's, neither doubled nor lost. Kept
-        whatever its own verdict, which is recorded, with `type_kept` among the routes (`from_rows`). A setting that cannot be made leaves
-        the page as the last route made it."""
-        try:
-            self.set_in_type(page, ocr, png, out, dpi, was, faces, keep_type=True)
-        except layout.LayoutError as e:
-            log.warning("page %s: not set with its type kept as pictures: %s", page.id, e)
-            return verdict, also
-        return self.judge(page, ocr, png, out, dpi, again), (*also, "type_kept")
+    def type_readings(self, page: Page, boxes: list[tuple[int, list[float]]]) -> list[str]:
+        """Each picture of type read by the text model from its own cut (layout.read_params, planned ahead in bulk by `rebuild_calls`): its
+        ornate display type, which the page's reading misreads, read again where it stands alone. Empty where it cannot be read."""
+        out: list[str] = []
+        for fid, _ in boxes:
+            png = files.figure_png(page.book_id, fid)
+            if self.run_model is None or not os.path.isfile(png):
+                out.append("")
+                continue
+            try:
+                out.append(
+                    str(self.run_model("vision-language", layout.read_params(png), layout.TEXT_MODEL).get("text") or "")
+                )
+            except layout.LayoutError as e:
+                log.warning("page %s: picture %s not read: %s", page.id, fid, e)
+                out.append("")
+        return out
 
     def figures_in_thousandths(self, page: Page, shape: tuple[int, ...]) -> list[dict[str, Any]]:
         """The page's pictures as a layout names them: boxes [x0, y0, x1, y1] in thousandths of the page. Pictures of type among them are
@@ -978,7 +974,6 @@ class Runner:
         dpi: int,
         was: dict[str, Any] | None = None,
         faces: list[str] | None = None,
-        keep_type: bool = False,
     ) -> list[str]:
         """The page set from `ocr`, by any route (its first layout, its rows, another reader): each with the book's font shortlist (`faces`, or
         `book_faces`: the rows and reader routes once asked a proposer of their own, and the third book's page 22 came out in eight display
@@ -992,13 +987,16 @@ class Runner:
             shape = read_image(png).shape
             found = layout.merged_figures(groups.get("figures") or [], self.figures_in_thousandths(page, shape))
             ocr = dict(ocr, layout=dict(lay, groups=dict(groups, figures=found)))
-            # pictures of type are not pasted over their set lines (it had doubled them): left out at the drawing when the layout sets them
-            type_boxes = [b for _, b in self.typed_boxes(page, shape)]
+            # pictures of type are not pasted over their set lines (it had doubled them): left out at the drawing when the layout sets them,
+            # and their lines are set as each picture's own reading says (Jonathan, 2026-11-29: real text always, never an image of text)
+            found_type = self.typed_boxes(page, shape)
+            type_boxes = [b for _, b in found_type]
+            readings = self.type_readings(page, found_type) if typed is None else []
         else:
-            type_boxes = []
+            type_boxes, readings = [], []
         faces = faces if faces is not None else self.book_faces(page.book_id)
         return layout.rebuild_page(
-            png, ocr, out, dpi, typed, self.run_model, page.text, was, faces, type_boxes, keep_type
+            png, ocr, out, dpi, typed, self.run_model, page.text, was, faces, type_boxes, readings
         )
 
     def book_faces(self, book_id: int) -> list[str] | None:

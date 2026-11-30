@@ -457,30 +457,72 @@ def set_type_figures(
     return dict(groups, figures=[f for f in figs if f.get("kind") == "rule" or not mostly_over(f.get("box"), drop)])
 
 
-def keep_type_figures(groups: Mapping[str, Any], context: str, type_boxes: Sequence[Sequence[float]]) -> dict[str, Any]:
-    """The layout's groups with each picture of type kept as a picture and its lines (`type_lines`) taken out of the blocks, so they are
-    not set under it: what a page is made with when its type could not be fitted well (Jonathan, 2026-11-29: "try type but give up if
-    cant fit it well"; the 1874 book's Helmbold advert, its display faces set too large, off the page and with words lost). The
-    pictures themselves are the read's, kept in the layout by `merged_figures`."""
-    if not type_boxes:
-        return dict(groups)
-    out = {n for t in type_boxes for n in type_lines(context, type_boxes, t)}
-    blocks = cast("list[dict[str, Any]]", groups.get("blocks") or [])
-    kept = [dict(b, lines=[n for n in cast("list[Any]", b.get("lines") or []) if int(n) not in out]) for b in blocks]
-    # a line taken out may reach past its picture (half inside is enough to be its): the picture is widened to hold every one it
-    # touches, or the words beyond it would be neither set nor drawn (Codex on #32)
-    removed = [b for n, b, _ in numbered_lines(context) if n in out]
-    figs: list[dict[str, Any]] = []
-    for f in cast("list[dict[str, Any]]", groups.get("figures") or []):
-        box = f.get("box")
-        if f.get("kind") != "rule" and mostly_over(box, type_boxes):
-            grown = [float(v) for v in cast("Sequence[Any]", box)]
-            for b in removed:
-                if _over(b, grown) > 0:
-                    grown = [min(grown[0], b[0]), min(grown[1], b[1]), max(grown[2], b[2]), max(grown[3], b[3])]
-            f = dict(f, box=grown, exact=True)
-        figs.append(f)
-    return dict(groups, blocks=[b for b in kept if b["lines"]], figures=figs)
+def _crop_span(words: Sequence[str], line: Sequence[float], box: Sequence[float]) -> tuple[int, int]:
+    """The words of a line (by where each one's middle falls along it, counted in characters) that lie across a picture's width: (first,
+    after last). A line's words have no boxes here, so their places are reckoned from the line's box and the letters before them."""
+    lw = line[2] - line[0]
+    if lw <= 0 or not words:
+        return 0, len(words)
+    a, b = (box[0] - line[0]) / lw, (box[2] - line[0]) / lw
+    total = sum(len(w) for w in words) + max(0, len(words) - 1)
+    at = 0
+    inside: list[int] = []
+    for i, w in enumerate(words):
+        mid = (at + len(w) / 2) / max(1, total)
+        if a <= mid <= b:
+            inside.append(i)
+        at += len(w) + 1
+    if not inside:  # no word's middle in it: the place it would go
+        k = sum(1 for i, w in enumerate(words) if (sum(len(x) + 1 for x in words[:i]) + len(w) / 2) / max(1, total) < a)
+        return k, k
+    return inside[0], inside[-1] + 1
+
+
+def type_texts(
+    texts: Mapping[str, Any], context: str, type_boxes: Sequence[Sequence[float]], readings: Sequence[str]
+) -> dict[str, Any]:
+    """page-text-fix's answer with the lines of each picture of type (`type_lines`) put as that picture's own reading says (`readings`, in
+    the order of `type_boxes`: the text model reading the picture cut from the page, ornate display type the page's reading misread:
+    the Helmbold advert's PERFUMERY read "PHRF" and "VEE aaa", too unlike for `with_corrected` to put right). Its lines top to bottom take
+    the reading's lines one for one when there are as many, else shared among them in order. On each line the reading takes the place of
+    the words across the picture's width only (`_crop_span`), so a picture cut from part of a line keeps the rest ("GOODS" of "TOYS AND
+    FANCY GOODS"), and two pictures sharing a line each put their own part ("ANTIQUITIES" and "CURIOSITIES" round "AND"; Codex on #35).
+    A picture whose reading is empty leaves its lines as they were."""
+    lines = {n: (b, t) for n, b, t in numbered_lines(context)}
+    fixed = {int(x["n"]): str(x["text"]) for x in cast("list[dict[str, Any]]", texts.get("lines") or [])}
+    parts: dict[int, list[tuple[Sequence[float], str]]] = {}
+    for box, reading in zip(type_boxes, readings, strict=True):
+        got = [ln.strip() for ln in reading.splitlines() if ln.strip()]
+        inside = sorted(type_lines(context, type_boxes, box), key=lambda n: (lines[n][0][1], lines[n][0][0]))
+        if not got or not inside:
+            continue
+        for i, n in enumerate(inside):  # an even share of the reading's lines each, in order
+            lo, hi = i * len(got) // len(inside), (i + 1) * len(got) // len(inside)
+            if hi > lo:
+                parts.setdefault(n, []).append((box, " ".join(got[lo:hi])))
+    for n, given in parts.items():
+        line, said = lines[n]
+        words = fixed.get(n, said).split()
+        spans = sorted((*_crop_span(words, line, box), text) for box, text in given)
+        out: list[str] = []
+        at = 0
+        # all placed on the line's words as they were, left to right; an overlap is the earlier's
+        for i, j, text in spans:
+            if i < at:
+                continue
+            gap, said_here = words[at:i], text.split()
+            # a reading may run a word past its picture's edge ("ANTIQUITIES AND" over "AND"): a kept word it repeats is not set twice
+            while gap and out and letters(gap[0]) == letters(out[-1]):
+                gap = gap[1:]
+            while gap and said_here and letters(gap[-1]) == letters(said_here[0]):
+                gap = gap[:-1]
+            out += gap + said_here
+            at = j
+        rest = words[at:]
+        while rest and out and letters(rest[0]) == letters(out[-1]):
+            rest = rest[1:]
+        fixed[n] = " ".join(out + rest)
+    return dict(texts, lines=[{"n": n, "text": t} for n, t in sorted(fixed.items())])
 
 
 def with_figure_pictures(groups: Mapping[str, Any], png: str, folder: str, context: str = "") -> dict[str, Any]:
@@ -521,11 +563,7 @@ def with_figure_pictures(groups: Mapping[str, Any], png: str, folder: str, conte
         if x1 - x0 < 2 or y1 - y0 < 2:
             out.append(f)
             continue
-        # a picture kept for its type is drawn at its own box: grown to the ink around it, it reached into type set above it (the
-        # 1874 book's Helmbold advert, its lines doubled)
-        px, py, pw, ph = (
-            (x0, y0, x1 - x0, y1 - y0) if f.get("exact") else picture_box(png, (x0, y0, x1 - x0, y1 - y0), text)
-        )
+        px, py, pw, ph = picture_box(png, (x0, y0, x1 - x0, y1 - y0), text)
         if any(
             max(0, min(px + pw, a + c) - max(px, a)) * max(0, min(py + ph, b + d) - max(py, b))
             > 0.6 * min(pw * ph, c * d)
@@ -595,11 +633,11 @@ def rebuild_page(
     was: Mapping[str, Any] | None = None,
     faces: list[str] | None = None,
     type_boxes: Sequence[Sequence[float]] = (),
-    keep_type: bool = False,
+    type_readings: Sequence[str] = (),
 ) -> list[str]:
     """The page set again as a PDF with real text at `out`, from its stored layout (`ocr["layout"]["groups"]`). `type_boxes` are pictures of
-    type (thousandths): each is left out when its lines are set (`set_type_figures`), so they are not doubled; with `keep_type`, each is
-    kept as a picture and its lines are not set (`keep_type_figures`). `typed` is a person's text:
+    type (thousandths): each is left out when its lines are set (`set_type_figures`), so they are not doubled, and its lines take its own
+    reading (`type_readings`, one a box: `type_texts`) unless a person typed the page. `typed` is a person's text:
     it goes in as it stands, so a page whose typed lines are not the printed ones cannot be set line for line. `corrected` is the page's
     corrected text, whose words put misread ones right (`with_corrected`). `faces` is the book's font shortlist, so none is asked for; the answer is the
     shortlist the fit used (`proposed`). `was` is the OCR answer the layout was read from, when `ocr` is that answer tidied."""
@@ -616,6 +654,8 @@ def rebuild_page(
         except LayoutError:
             fixed = {}  # no line fix: the corrected text's words put right what they can, and the page is set all the same
         texts = with_corrected(fixed, corrected or "", context)
+        if type_readings:
+            texts = type_texts(texts, context, type_boxes, type_readings)
     else:
         texts = typed_texts(typed, context)
     asked: dict[str, Any] = {"mode": "fit", "lines": base.get("lines") or [], "image": png, "dpi": dpi}
@@ -630,9 +670,7 @@ def rebuild_page(
         {
             "ocr": base,
             "groups": with_figure_pictures(
-                keep_type_figures(groups, context, type_boxes)
-                if keep_type
-                else set_type_figures(groups, context, type_boxes),
+                set_type_figures(groups, context, type_boxes),
                 png,
                 crops,
                 context,

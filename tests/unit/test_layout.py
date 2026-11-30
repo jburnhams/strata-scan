@@ -426,59 +426,58 @@ def test_a_line_of_type_across_two_pictures_belongs_to_both():
     assert layout.set_type_figures(groups, SPANNING, [LEFT, RIGHT])["figures"] == []  # neither pasted over the set line
 
 
-def test_type_kept_as_pictures_is_not_set_under_them():
-    figs = [{"box": LEFT, "kind": "figure"}, {"box": RIGHT, "kind": "figure"}]
-    groups = {"blocks": [{"lines": [1], "role": "heading"}, {"lines": [2]}], "figures": figs}
-    kept = layout.keep_type_figures(groups, SPANNING, [LEFT, RIGHT])
-    assert kept["blocks"] == [{"lines": [2]}]  # the heading's only line was the type: the block goes
-    assert [f["box"] for f in kept["figures"]] == [[90, 90, 900, 170], [100, 90, 910, 170]]  # each holds the whole line
-    assert layout.keep_type_figures(groups, SPANNING, []) == groups
+def test_the_lines_of_a_picture_of_type_take_its_own_reading():
+    # the Helmbold advert: its PERFUMERY read "PHRF" and "VEE aaa", too unlike for with_corrected; the picture read alone is right
+    context = (
+        "1 b1 [100,100,900,160] PHRF VEE aaa\n2 b1 [100,170,900,220] SOAPS POMADUS\n3 b1 [100,600,900,640] Body text"
+    )
+    pic = [90, 90, 910, 230]
+    texts = {"lines": [{"n": 2, "text": "SOAPS POMADES"}, {"n": 3, "text": "Body text."}]}
+    got = layout.type_texts(texts, context, [pic], ["PERFUMERY,\nSOAPS, POMADES,"])
+    assert got["lines"] == [
+        {"n": 1, "text": "PERFUMERY,"},
+        {"n": 2, "text": "SOAPS, POMADES,"},
+        {"n": 3, "text": "Body text."},
+    ]
+    # more lines read than set: shared out in order, every word set once
+    got = layout.type_texts({"lines": []}, context, [pic], ["FRENCH,\nPERFUMERY,\nSOAPS, POMADES,"])
+    assert [x["text"] for x in got["lines"]] == ["FRENCH,", "PERFUMERY, SOAPS, POMADES,"]
+    assert layout.type_texts(texts, context, [pic], [""]) == texts  # a picture that could not be read keeps its lines
 
 
-def test_rebuild_page_keeps_the_type_as_pictures_when_asked(tmp_path):
+def test_rebuild_page_sets_the_type_from_its_pictures_reading_and_not_the_picture(tmp_path):
     from PIL import Image
 
     png = str(tmp_path / "p.png")
     Image.new("RGB", (1000, 1000), "white").save(png)
-    figs = [{"box": LEFT, "kind": "figure"}]
+    figs = [{"box": LEFT, "kind": "figure"}, {"box": RIGHT, "kind": "figure"}]
     ocr = {**OCR, "layout": {"groups": {"blocks": [{"lines": [1, 2]}], "figures": figs}}}
     run = run_with(**{"page-build": {"text": SPANNING}, "font-match": {}, "vision-language": {"json": {"lines": []}}})
-    layout.rebuild_page(png, ocr, str(tmp_path / "o.pdf"), 300, None, run, type_boxes=[LEFT, RIGHT], keep_type=True)
-    sent = run.calls[-1][1]["groups"]
-    assert sent["blocks"] == [{"lines": [2]}]
-    assert len(sent["figures"]) == 1
-    layout.rebuild_page(png, ocr, str(tmp_path / "o.pdf"), 300, None, run, type_boxes=[LEFT, RIGHT])
-    assert run.calls[-1][1]["groups"]["figures"] == []  # set in type: the picture is not pasted
-
-
-def test_a_picture_kept_for_its_type_is_widened_to_the_lines_taken_from_under_it():
-    # a line half inside the picture is its, and is not set: the picture must hold all of it (Codex on #32)
-    context = "1 b1 [100,100,900,160] GOLDEN HAIR FLUID AND MORE\n2 b1 [100,600,900,640] Body"
-    pic = [90, 90, 560, 170]
-    groups = {
-        "blocks": [{"lines": [1, 2]}],
-        "figures": [{"box": pic, "kind": "figure"}, {"box": [0, 990, 1000, 1000], "kind": "rule"}],
-    }
-    kept = layout.keep_type_figures(groups, context, [pic])
-    assert kept["blocks"] == [{"lines": [2]}]
-    assert kept["figures"][0]["box"] == [90, 90, 900, 170]  # reaches the end of the line it took
-    assert kept["figures"][1]["box"] == [0, 990, 1000, 1000]
-
-
-def test_a_picture_kept_for_its_type_is_cut_at_its_own_box(tmp_path):
-    # grown to the ink around it, it reached into type set above it (the Helmbold advert's lines doubled)
-    from PIL import Image, ImageDraw
-
-    png = str(tmp_path / "p.png")
-    im = Image.new("L", (1000, 1000), 255)
-    ImageDraw.Draw(im).rectangle((100, 40, 900, 200), fill=0)  # ink running on above the picture's box
-    im.save(png)
-    pic = [90, 150, 910, 300]
-    groups = {"blocks": [{"lines": [1]}], "figures": [{"box": pic, "kind": "figure"}]}
-    kept = layout.keep_type_figures(groups, "1 b1 [100,160,900,290] TYPE", [pic])
-    assert kept["figures"][0]["exact"] is True
-    drawn = layout.with_figure_pictures(kept, png, str(tmp_path / "crops"), "")
-    assert [round(v) for v in drawn["figures"][0]["box"]] == pic  # not grown up into the ink above
+    layout.rebuild_page(
+        png,
+        ocr,
+        str(tmp_path / "o.pdf"),
+        300,
+        None,
+        run,
+        type_boxes=[LEFT, RIGHT],
+        type_readings=["ANTIQUITIES AND", "CURIOSITIES"],
+    )
+    sent = run.calls[-1][1]
+    assert sent["groups"]["figures"] == []  # set in type: neither picture pasted
+    # each picture its own part of the line, the word the first reading ran on to set once
+    assert {"n": 1, "text": "ANTIQUITIES AND CURIOSITIES"} in sent["texts"]["lines"]
+    layout.rebuild_page(
+        png,
+        ocr,
+        str(tmp_path / "o.pdf"),
+        300,
+        "ANTIQUITIES AND CURIOSITIES\nCoins, Medals, Minerals",
+        run,
+        type_boxes=[LEFT, RIGHT],
+        type_readings=["X", "Y"],
+    )
+    assert all(x["text"] not in ("X", "Y") for x in run.calls[-1][1]["texts"]["lines"])  # a person's text wins
 
 
 def test_a_word_of_display_type_cut_from_a_longer_line_is_that_lines():
@@ -488,6 +487,23 @@ def test_a_word_of_display_type_cut_from_a_longer_line_is_that_lines():
     assert layout.type_lines(context, [goods], goods) == [1]
     groups = {"blocks": [{"lines": [1, 2]}], "figures": [{"box": goods, "kind": "figure"}]}
     assert layout.set_type_figures(groups, context, [goods])["figures"] == []  # set in type: not pasted over its line
-    kept = layout.keep_type_figures(groups, context, [goods])
-    assert kept["blocks"] == [{"lines": [2]}]
-    assert kept["figures"][0]["box"] == [100, 295, 905, 385]  # kept: the whole line drawn from the scan
+
+
+def test_a_pictures_reading_takes_the_place_of_its_part_of_a_line_only():
+    # Codex on #35: "GOODS" read alone must not take the place of "TOYS AND FANCY GOODS"
+    context = "1 b1 [100,300,900,380] TOYS AND FANCY G00DS\n2 b1 [100,600,900,640] Body"
+    goods = [700, 295, 905, 385]
+    got = layout.type_texts({"lines": []}, context, [goods], ["GOODS"])
+    assert got["lines"] == [{"n": 1, "text": "TOYS AND FANCY GOODS"}]
+    # two pictures sharing a line, the word between them kept
+    got = layout.type_texts({"lines": []}, SPANNING, [LEFT, RIGHT], ["ANTIQUITIES", "CURIOSITIES"])
+    assert got["lines"] == [{"n": 1, "text": "ANTIQUITIES AND CURIOSITIES"}]
+    # a picture across the whole line takes all of it
+    got = layout.type_texts({"lines": []}, context, [[90, 290, 910, 390]], ["TOYS AND FANCY GOODS,"])
+    assert got["lines"] == [{"n": 1, "text": "TOYS AND FANCY GOODS,"}]
+
+
+def test_a_reading_where_no_word_falls_goes_in_its_place():
+    assert layout._crop_span(["AB", "CD"], [0, 0, 100, 10], [90, 0, 99, 10]) == (2, 2)  # past the last word's middle
+    assert layout._crop_span([], [0, 0, 100, 10], [0, 0, 50, 10]) == (0, 0)
+    assert layout._crop_span(["AB"], [0, 0, 0, 10], [0, 0, 50, 10]) == (0, 1)

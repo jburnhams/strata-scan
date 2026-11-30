@@ -365,19 +365,12 @@ def test_a_drawing_whose_files_are_gone_is_made_again(models):
     assert pictures.book_records(book)[0]["vector"] is None
 
 
-def test_type_that_cannot_be_set_well_is_kept_as_its_picture(tmp_path):
-    """Jonathan, 2026-11-29: "try type but give up if cant fit it well". The page set once more through the app's own code (set_in_type,
-    layout.rebuild_page, the gate), only the models stood in for (tests/utils/page_build.py draws a real PDF): the advert's type is
-    pasted as its picture and its line is not set under it; the body is set (Codex on #32: the route tested for real)."""
-    import pypdfium2 as pdfium
+def type_page(tmp_path, dpi=200):
+    """A page of two lines of body and one of display type, read by Tesseract, its type cut as a picture image-kind calls text: (book,
+    page id, figure id, the type's box in the page's pixels)."""
     from books import tesseract_ocr
-    from page_build import run as models
     from pdfs import scan_png, text_pdf
-    from pypdf import PdfReader
 
-    from stratascan import gate
-
-    dpi = 200
     pdf = text_pdf(
         tmp_path / "scan.pdf",
         [
@@ -420,45 +413,48 @@ def test_type_that_cannot_be_set_well_is_kept_as_its_picture(tmp_path):
     cv2.imwrite(files.page_png(book, page_id), img)
     cv2.imwrite(files.figure_png(book, fig), img[y - 10 : y + h + 10, x - 10 : x + w + 10])
     pictures.keep_kind(book, fig, {"kind": "text", "group": "other", "line_art": True}, files.page_png(book, page_id))
+    return book, page_id, fig, (x, y, w, h)
+
+
+def test_type_is_set_from_its_pictures_own_reading_and_the_picture_is_not_pasted(tmp_path):
+    """Jonathan, 2026-11-29: "i'd much rather we used proper text and compromised on correct face / sizing so it fits than fall back to an
+    image of text". Through the app's own code (set_in_type, layout.rebuild_page), only the models stood in for (tests/utils/page_build.py
+    draws a real PDF): the type's line is set as its picture's own reading says, and the picture is not drawn over it."""
+    import pypdfium2 as pdfium
+    from page_build import models
+    from pypdf import PdfReader
+
+    dpi = 200
+    book, page_id, fig, (x, y, w, h) = type_page(tmp_path, dpi)
     with store.session() as s:
         page = s.get(Page, page_id)
-    run = pipeline.Runner(correct=None, reread=None, run_model=models)
-    png_in = files.page_png(book, page_id)
-    _, tidy = run.tidied(page, png_in)
+    # the picture read alone: what an ornate face misread by Tesseract reads as (here a word the scan's line lacks, to see it used)
+    run = pipeline.Runner(
+        correct=None, reread=None, run_model=models({files.figure_png(book, fig): "GOLDEN HAIR FLUID"})
+    )
+    png = files.page_png(book, page_id)
+    _, tidy = run.tidied(page, png)
     out = files.rebuilt_pdf(book, page_id)
-    failed = gate.Verdict(0.2, 0.0, 0, 0.5, (), ("17.6% of the words are missing",))
-
-    def made():
-        text = " ".join(pg.extract_text() for pg in PdfReader(out).pages)
-        doc = pdfium.PdfDocument(out)
-        k = dpi / 72
-        raster = doc[0].render(scale=k, grayscale=True).to_numpy()
-        doc.close()
-        return text, raster.reshape(raster.shape[:2])[y : y + h, x : x + w]
-
-    verdict, also = run.set_keeping_type(page, tidy, png_in, out, dpi, ocr, None, None, failed, ("rows",))
-    text, region = made()
-    assert "Punch" in text  # the body is set
-    assert "GOLDEN" not in text  # the advert's line is not set under its picture
-    assert (region < 128).mean() > 0.05  # its picture is drawn
-    assert isinstance(verdict, gate.Verdict)
-    assert verdict is not failed
-    assert also == ("rows", "type_kept")
-
-    run.set_in_type(
-        page, tidy, png_in, out, dpi, ocr, None
-    )  # set in type: its line set, the picture not pasted over it
-    text, _ = made()
-    assert "GOLDEN" in text
+    run.set_in_type(page, tidy, png, out, dpi, page.ocr, None)
+    text = " ".join(pg.extract_text() for pg in PdfReader(out).pages)
+    assert "FLUID" in text  # set from the picture's reading
+    assert "Punch" in text
+    doc = pdfium.PdfDocument(out)
+    raster = doc[0].render(scale=dpi / 72, grayscale=True).to_numpy()
+    doc.close()
+    region = raster.reshape(raster.shape[:2])[y : y + h, x : x + w]
+    assert region[region > 128].mean() > 250  # white paper behind the set type: the scan's grey paper was not pasted
 
 
-def test_type_that_cannot_be_set_at_all_leaves_the_page_as_it_was(tmp_path):
-    from stratascan import gate
+def test_the_reads_of_pictures_of_type_are_planned_ahead(tmp_path, fake_models, monkeypatch):
+    # every Claude call in bulk (Jonathan, 2026-11-27): each picture of type is read from its cut in the rebuild's planned calls
+    from page_build import numbered
 
-    run = pipeline.Runner(run_model=lambda role, params, model: {})
-    page = Page(book_id=1, scan_id=1, position=36, kind="text", ocr={"lines": []})
-    failed = gate.Verdict(0.2, 0.0, 0, 0.5, (), ("17.6% of the words are missing",))
-    # its layout cannot be read: the page keeps the last route's setting and verdict
-    assert run.set_keeping_type(
-        page, {"layout": {}}, "/p.png", str(tmp_path / "o.pdf"), 300, None, None, None, failed, ()
-    ) == (failed, ())
+    book, page_id, fig, _ = type_page(tmp_path)
+    fake_models.results = {"page-build": lambda p: {"text": numbered(p["ocr"])}}
+    with store.session() as s:
+        page = s.get(Page, page_id)
+    calls = pipeline.Runner(run_model=layout.models_run).rebuild_calls([page])
+    reads = [c for c in calls if c[1].get("image") == files.figure_png(book, fig)]
+    assert len(reads) == 1
+    assert reads[0][0] == "vision-language"
