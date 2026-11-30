@@ -79,11 +79,20 @@ def draw(params):
     return {"pdf": params["out"]}
 
 
-def run(role, params, model):
-    if role == "page-build":
-        return {"text": numbered(params["ocr"])} if params.get("list_lines") else draw(params)
-    if role == "font-match":
-        return {}
-    if role == "vision-language":
-        return {"json": {"lines": []}, "text": ""}
-    raise ValueError(f"no role {role!r}")
+def models(readings=None):
+    """The stand-in run function; `readings` maps a picture's path to what the text model reads in it (a read of a picture of type)."""
+    readings = readings or {}
+
+    def run(role, params, model):
+        if role == "page-build":
+            return {"text": numbered(params["ocr"])} if params.get("list_lines") else draw(params)
+        if role == "font-match":
+            return {}
+        if role == "vision-language":
+            return {"json": {"lines": []}, "text": readings.get(params.get("image"), "")}
+        raise ValueError(f"no role {role!r}")
+
+    return run
+
+
+run = models()
