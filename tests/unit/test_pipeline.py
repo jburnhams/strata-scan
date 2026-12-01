@@ -174,11 +174,16 @@ def test_a_page_whose_scan_is_gone_cannot_be_drawn(make_book, runner):
 def test_a_book_exported_before_it_is_read_is_its_pictures_at_their_paper_size(make_book, runner):
     b = make_book()
     runner.run(pipeline.Task(b, ("import", "detect", "export")))
+    pages = pages_of(b)
     pdf = PdfReader(os.path.join(files.book_dir(b), "export", "book.pdf"))
-    assert len(pdf.pages) == len(pages_of(b))
-    box = pdf.pages[1].mediabox  # a text page: 1240 x 1754 pixels at 150 dpi is 595 x 842 points (A5-ish)
-    assert abs(float(box.width) - 1240 / 150 * 72) < 6
-    assert abs(float(box.height) - 1754 / 150 * 72) < 6
+    assert len(pdf.pages) == len(pages)
+    dpi = pipeline.scan_dpi(pages[1])
+    cover_box = pdf.pages[0].mediabox  # the cover (1560 x 2074 at 150 dpi) sets the book's scale so it fits A4
+    box = pdf.pages[1].mediabox  # the text page (1240 x 1754) takes the same scale, staying proportionally smaller
+    assert float(cover_box.width) <= pipeline.A4[0] * 72 + 1
+    assert float(cover_box.height) <= pipeline.A4[1] * 72 + 1
+    assert abs(float(box.width) - 1240 / dpi * 72) < 6
+    assert abs(float(box.height) - 1754 / dpi * 72) < 6
     assert pdf.metadata is not None
     assert pdf.metadata.title == book(b).title
 
@@ -681,9 +686,11 @@ def test_a_leaf_keeps_its_writing_on_white_and_a_cover_is_cut_to_the_book(make_b
     assert np.median(cut) == 255  # on white
     assert cut.min() < 120  # the strokes dark
     (book_cut,) = drawn[cover.id]["groups"]["figures"]
-    assert drawn[cover.id]["image"].endswith(f"{cover.id}.book.png")
-    assert cv2.imread(drawn[cover.id]["image"]).shape[:2] == pytest.approx((1200, 600), abs=30)
-    assert book_cut["box"] == [0.0, 0.0, 1000.0, 1000.0]
+    assert "image" not in drawn[cover.id]  # placed on a blank page of the scan's size, not shrunk to the crop
+    assert (drawn[cover.id]["ocr"]["width"], drawn[cover.id]["ocr"]["height"]) == (1200, 1600)
+    assert book_cut["image"].endswith(f"{cover.id}.book.jpg")
+    assert cv2.imread(book_cut["image"]).shape[:2] == pytest.approx((1200, 600), abs=30)
+    assert book_cut["box"] == pytest.approx([250.0, 125.0, 750.0, 875.0], abs=25.0)
     marbled = np.random.default_rng(3).integers(0, 255, (160, 100, 3), dtype=np.uint8)
     cv2.imwrite(files.page_png(b, leaf.id), cv2.resize(marbled, (1000, 1600), interpolation=cv2.INTER_NEAREST))
     with store.session() as s:
@@ -778,19 +785,64 @@ def test_a_second_try_that_cannot_be_made_keeps_the_first_setting(make_book, fak
     assert not os.path.exists(files.rebuilt_pdf(b, worst.id) + ".first.pdf")
 
 
-def test_a_page_is_taken_to_be_at_most_a4(make_book, runner):
-    """A PDF that gives its pages as their pixels at 72 dpi (the third book: 32 by 45 inches) is read at the resolution that makes each page
-    A4; a page already smaller keeps its scan's."""
+def test_a_book_scales_uniformly_so_its_largest_page_is_at_most_a4(make_book, runner):
+    """A book calculates one scale factor (at most 1.0) so its largest non-skipped page fits within A4, and applies it equally to every
+    page: smaller pages stay proportionally smaller rather than being blown up to A4; a book already within A4 keeps its scans' dpi."""
     b = make_book()
     runner.run(pipeline.Task(b, ("import", "detect")))
-    page = pages_of(b)[0]
+    pages = pages_of(b)
+    big, small = pages[0], pages[1]
     with store.session() as s:
-        s.get(Scan, page.scan_id).dpi = 72
-    dpi = pipeline.scan_dpi(page)
-    assert dpi == max(-(-page.crop_w * 100 // 827), -(-page.crop_h * 100 // 1169))
+        for p in s.scalars(select(Page).where(Page.book_id == b)):
+            s.get(Scan, p.scan_id).dpi = 72
+            p.crop_w, p.crop_h = (2300, 3200) if p.id == big.id else (1600, 2400)
+    big_dpi = pipeline.scan_dpi(big)
+    small_dpi = pipeline.scan_dpi(small)
+    assert big_dpi == small_dpi == max(-(-2300 * 100 // 827), -(-3200 * 100 // 1169))
+    # relative page sizes are preserved (small stays 1600/2300 as wide, not blown up to A4)
+    assert (1600 / small_dpi) / (2300 / big_dpi) == pytest.approx(1600 / 2300)
+    # a skipped huge page does not shrink the rest of the book
     with store.session() as s:
-        s.get(Scan, page.scan_id).dpi = 2000
-    assert pipeline.scan_dpi(page) == 2000
+        s.get(Page, big.id).kind = "skip"
+    assert pipeline.scan_dpi(small) == max(-(-1600 * 100 // 827), -(-2400 * 100 // 1169))
+    # mixed scan dpis: both keep their own dpi when every page already fits within A4
+    with store.session() as s:
+        s.get(Page, big.id).kind = "text"
+        for p in s.scalars(select(Page).where(Page.book_id == b)):
+            s.get(Scan, p.scan_id).dpi = 2000 if p.id == big.id else 500
+    assert pipeline.scan_dpi(big) == 2000
+    assert pipeline.scan_dpi(small) == 500
+    # fit_canvas leaves a scan fitting A4 untouched, and trims only excess blank margin when a dark scan's whole canvas exceeds A4
+    assert pipeline.fit_canvas(1200, 1600, (300, 200, 600, 1200), 200) == (1200, 1600, (300, 200, 600, 1200))
+    nw, nh, (nx, ny, w, h) = pipeline.fit_canvas(2400, 3400, (1050, 500, 300, 2400), 250)
+    assert (nw, nh) == (int(pipeline.A4[0] * 250), int(pipeline.A4[1] * 250))
+    assert (w, h) == (300, 2400)  # the cropped image itself is never rescaled
+    assert 0 <= nx <= nw - w
+    assert 0 <= ny <= nh - h
+    # made() invalidates cached rebuilt PDFs (text and picture) whenever the book's effective dpi changes
+    out = files.rebuilt_pdf(b, small.id)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "wb") as f:
+        f.write(b"%PDF")
+    with store.session() as s:
+        p = s.get(Page, small.id)
+        p.kind = "text"
+        p.text = "hello"
+        p.ocr = {"lines": [{"text": "hello", "box": [0, 0, 10, 10]}], "gate": {"passed": True, "kind": "text"}}
+    assert not pipeline.made(next(p for p in pages_of(b) if p.id == small.id))  # no dpi recorded yet
+    with store.session() as s:
+        p = s.get(Page, small.id)
+        p.ocr = dict(p.ocr, gate={"passed": True, "kind": "text", "dpi": 500})
+    assert pipeline.made(next(p for p in pages_of(b) if p.id == small.id))
+    with store.session() as s:
+        s.get(Scan, big.scan_id).dpi = 72  # makes the book's scale change, raising small's effective dpi
+    assert not pipeline.made(next(p for p in pages_of(b) if p.id == small.id))
+    with open(out + ".json", "w", encoding="utf-8") as f:
+        json.dump({"way": pipeline.PICTURES, "kind": "text", "dpi": 500}, f)
+    assert not pipeline.made(next(p for p in pages_of(b) if p.id == small.id))
+    with open(out + ".json", "w", encoding="utf-8") as f:
+        json.dump({"way": pipeline.PICTURES, "kind": "text", "dpi": pipeline.scan_dpi(small)}, f)
+    assert pipeline.made(next(p for p in pages_of(b) if p.id == small.id))
 
 
 def test_a_books_shortlist_is_the_faces_its_sample_named_most(make_book, runner):

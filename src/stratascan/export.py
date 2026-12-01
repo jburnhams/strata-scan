@@ -13,12 +13,13 @@
 Pages marked `skip` are left out of every file; `blank` pages are left out of the text but kept in the PDF, so the PDF still turns like
 the book. A page with no PDF from the OCR (never read) goes into book.pdf as its picture alone."""
 
+import math
 import os
 import re
 import shutil
 import statistics
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, cast
 
 from PIL import Image
@@ -30,11 +31,31 @@ from stratascan.align import align
 from stratascan.db.models import Book, Figure, Page, Scan
 
 JPEG_QUALITY = 75
+A4 = (8.27, 11.69)  # inches: the largest a book's page is taken to be (Jonathan, 2026-11-28)
 PDF_SIDE = (
     2400  # book.pdf's pages: about 300 dpi for a pocket book, 250-400 kB a page; the full scans stay in the data folder
 )
 NAMES = ("book.md", "book.txt", "book.pdf", "book-rebuilt.pdf", "book.zip")
 NUMBER = re.compile(r"^\W*(\d{1,4})\W*$|^\W*(\d{1,4})\b|\b(\d{1,4})\W*$")
+
+
+def page_scale(sizes: Iterable[tuple[int, int, int | None]]) -> float:
+    """The uniform scale factor (at most 1.0) applied equally to every page of a book so the largest page fits within A4, preserving each
+    page's size relative to the rest of the book (Jonathan, 2026-12-01)."""
+    scale = 1.0
+    for w, h, raw_dpi in sizes:
+        if not w or not h:
+            continue
+        dpi = raw_dpi or 300
+        short_in, long_in = sorted((w / dpi, h / dpi))
+        scale = min(scale, A4[0] / short_in, A4[1] / long_in)
+    return scale
+
+
+def scaled_dpi(raw_dpi: int | None, scale: float) -> int:
+    """A scan's resolution raised by the book's uniform scale factor (`page_scale`)."""
+    dpi = raw_dpi or 300
+    return dpi if scale >= 1.0 else max(dpi, math.ceil(dpi / scale - 1e-9))
 
 
 def smaller(im: Image.Image | None) -> Image.Image:
@@ -224,7 +245,9 @@ def load(book_id: int) -> tuple[Book, list[Page], dict[int, list[Figure]], dict[
             select(Figure).join(Page, Figure.page_id == Page.id).where(Page.book_id == book_id).order_by(Figure.y)
         ):
             figs.setdefault(f.page_id, []).append(f)
-        dpi = {sc.id: sc.dpi or 300 for sc in s.scalars(select(Scan).where(Scan.book_id == book_id))}
+        raw_dpi = {sc.id: sc.dpi for sc in s.scalars(select(Scan).where(Scan.book_id == book_id))}
+        scale = page_scale((p.crop_w, p.crop_h, raw_dpi.get(p.scan_id)) for p in pages)
+        dpi = {sid: scaled_dpi(d, scale) for sid, d in raw_dpi.items()}
     return book, pages, figs, dpi
 
 
@@ -239,6 +262,12 @@ def add_scan_page(pdf: PdfWriter, book_id: int, p: Page, dpi: int) -> None:
             for im in added.images:
                 picture = cast("Image.Image | None", im.image)  # pyright: ignore[reportUnknownMemberType]  (pypdf types PIL loosely)
                 im.replace(smaller(picture), quality=JPEG_QUALITY)  # pyright: ignore[reportUnknownMemberType]
+            if p.crop_w and p.crop_h and dpi > 0:
+                # normalize cached OCR PDFs when the book's uniform scale changed since this page was read (Codex on #39)
+                want_w, want_h = p.crop_w * 72.0 / dpi, p.crop_h * 72.0 / dpi
+                got_w, got_h = float(added.mediabox.width), float(added.mediabox.height)
+                if got_w > 0 and got_h > 0 and (abs(got_w - want_w) > 1.0 or abs(got_h - want_h) > 1.0):
+                    added.scale_to(want_w, want_h)
     elif os.path.isfile(png):
         one = files.path(book_id, "export", ".page.pdf")
         with Image.open(png) as im:
