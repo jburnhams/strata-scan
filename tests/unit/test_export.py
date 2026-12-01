@@ -166,3 +166,23 @@ def test_page_scale_applies_equally_across_a_book():
     assert scale == pytest.approx(export.A4[0] / 10.0)
     assert export.scaled_dpi(100, scale) == 121
     assert export.scaled_dpi(200, scale) == 242
+
+
+def test_add_scan_page_normalizes_cached_ocr_pdf_to_effective_dpi():
+    from types import SimpleNamespace
+
+    from PIL import Image
+    from pypdf import PdfWriter
+
+    from stratascan import files
+
+    book_id, page_id = 999, 1
+    ocr_path = files.ocr_pdf(book_id, page_id)
+    # cached OCR PDF written earlier at 100 dpi (10x14" = 720x1008 pt)
+    Image.new("RGB", (1000, 1400), "white").save(ocr_path, "PDF", resolution=100.0)
+    writer = PdfWriter()
+    page = SimpleNamespace(id=page_id, crop_w=1000, crop_h=1400)
+    export.add_scan_page(writer, book_id, page, dpi=200)
+    box = writer.pages[0].mediabox
+    assert float(box.width) == pytest.approx(1000 * 72.0 / 200, abs=1.0)
+    assert float(box.height) == pytest.approx(1400 * 72.0 / 200, abs=1.0)

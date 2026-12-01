@@ -262,6 +262,12 @@ def add_scan_page(pdf: PdfWriter, book_id: int, p: Page, dpi: int) -> None:
             for im in added.images:
                 picture = cast("Image.Image | None", im.image)  # pyright: ignore[reportUnknownMemberType]  (pypdf types PIL loosely)
                 im.replace(smaller(picture), quality=JPEG_QUALITY)  # pyright: ignore[reportUnknownMemberType]
+            if p.crop_w and p.crop_h and dpi > 0:
+                # normalize cached OCR PDFs when the book's uniform scale changed since this page was read (Codex on #39)
+                want_w, want_h = p.crop_w * 72.0 / dpi, p.crop_h * 72.0 / dpi
+                got_w, got_h = float(added.mediabox.width), float(added.mediabox.height)
+                if got_w > 0 and got_h > 0 and (abs(got_w - want_w) > 1.0 or abs(got_h - want_h) > 1.0):
+                    added.scale_to(want_w, want_h)
     elif os.path.isfile(png):
         one = files.path(book_id, "export", ".page.pdf")
         with Image.open(png) as im:
