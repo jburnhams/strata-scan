@@ -567,8 +567,12 @@ def type_texts(
         for r, k in pairs:
             # a printed line in pieces is set whole even when its pieces already read right: the page's corrected text had put
             # "ANTIQUITIES" in the narrow box Tesseract drew round its "MIQUE", and it was set tiny beside "AND CURIOSITIES" (page 29)
-            if sim[r][k] < KEPT_LINE or len(units[k]) > 1:
+            if sim[r][k] < KEPT_LINE:
                 put(k, got[r])
+            elif len(units[k]) > 1:
+                # joined from its own (corrected) words, not the reading's: near the same, the reading's typos are not taken
+                # here either ("Publiic" for Public, Codex on #37)
+                put(k, now[k])
         # the gaps round the matches: taken one for one only when the reading has as many printed lines there
         edges = [(-1, -1), *pairs, (len(got), len(now))]
         for (r0, k0), (r1, k1) in itertools.pairwise(edges):

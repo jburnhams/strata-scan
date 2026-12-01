@@ -522,3 +522,21 @@ def test_the_pieces_of_a_printed_line_are_matched_as_one():
     assert not layout._one_band([[278, 720, 813, 770], [449, 722, 658, 730]])
     assert layout._one_band([[359, 695, 521, 714], [576, 693, 749, 715]])
     assert not layout._one_band([])
+
+
+def test_a_printed_line_in_pieces_is_joined_from_its_own_words_when_near_the_reading():
+    # Codex on #37: joining a split line that already reads right took the reading's wording, and with it its typo ("Publiic")
+    context = (
+        "17 b1 [276,809,520,829] Patronage of the Public\n18 b1 [540,809,829,829] is Respectfully Solicited.\n"
+        "30 b2 [100,950,900,980] Body below"
+    )
+    reading = "Patronage of the Publiic is Respectfully Solicited."
+    got = layout.type_texts({"lines": []}, context, [[260, 800, 840, 840]], [reading])
+    assert {x["n"]: x["text"] for x in got["lines"]} == {
+        17: "Patronage of the Public is Respectfully Solicited.",
+        18: "",
+    }  # set whole on the first piece, in its own words
+    # its own words are the page's corrected text where there is one
+    fixed = {"lines": [{"n": 17, "text": "Patronage of the Public,"}]}
+    got = layout.type_texts(fixed, context, [[260, 800, 840, 840]], [reading])
+    assert {x["n"]: x["text"] for x in got["lines"]}[17] == "Patronage of the Public, is Respectfully Solicited."

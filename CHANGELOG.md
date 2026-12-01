@@ -4,6 +4,11 @@ Newest first, grouped by day. One entry per change, in the same commit or PR as 
 
 ## 2026-12-01
 
+**A printed line in pieces is joined from its own words when it is near its picture's reading (branch `claude/project-thread-sxtvfs`)**
+Codex on #37 (merged with the finding open; Jonathan: monitoring a PR means fixing what its review finds): a split line already near the reading (KEPT_LINE) was set whole from the reading's wording, so the reading's typos came back ("Publiic" for Public), which #36's KEPT_LINE had kept out.
+- `src/stratascan/layout.py`: `type_texts` sets such a line whole on its first piece from its own words (the page's corrected text where there is one), joined; the reading's wording is taken only where the line is unlike it.
+- `tests/unit/test_layout.py`.
+
 **A printed line in pieces is always set whole from its picture's reading (branch `type-pieces-set-whole`)**
 After #36 was deployed and the 1874 book's six pages with pictures of type were set again, pages 18, 20, 23 and 36 came out right and 35 stayed right, but page 29's heading was set as a tiny "ANTIQUITIES" beside a large "AND CURIOSITIES" (the gate: "type of the wrong size"). The page's corrected text had already put each piece right, so, joined, they matched the reading and were left as two pieces, and "ANTIQUITIES" was set in the narrow box Tesseract had drawn round its "MIQUE".
 - `src/stratascan/layout.py`: `type_texts` puts the reading on the first piece of a printed line in pieces (its others emptied) whenever the two match, not only when they differ; a line in one piece that already reads right is still left as it is.
