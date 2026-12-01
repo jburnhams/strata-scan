@@ -518,7 +518,7 @@ def type_texts(
     the Helmbold advert's PERFUMERY read "PHRF" and "VEE aaa", too unlike for `with_corrected` to put right). The reading's lines are
     matched to the lines in its crop (`crop_lines`) by likeness, in order (SAME_LINE): a match takes the reading's words, unless the two
     are near the same (KEPT_LINE: the reading's own typos are not taken). The pieces the reader split a printed line into (one band) are
-    matched as one, and a printed line takes the reading on its first piece, its others emptied. Between two matches (or before the
+    matched as one, and a printed line in pieces always takes the reading on its first piece, its others emptied, so it is set whole. Between two matches (or before the
     first, after the last), printed lines the reading has as many of are taken one for one. Anything else is left as it was: a reading
     that cannot be placed is not shared out (it had put lines in the wrong places)."""
     lines = {n: (b, t) for n, b, t in numbered_lines(context)}
@@ -565,7 +565,9 @@ def type_texts(
                 j -= 1
         pairs.reverse()
         for r, k in pairs:
-            if sim[r][k] < KEPT_LINE:
+            # a printed line in pieces is set whole even when its pieces already read right: the page's corrected text had put
+            # "ANTIQUITIES" in the narrow box Tesseract drew round its "MIQUE", and it was set tiny beside "AND CURIOSITIES" (page 29)
+            if sim[r][k] < KEPT_LINE or len(units[k]) > 1:
                 put(k, got[r])
         # the gaps round the matches: taken one for one only when the reading has as many printed lines there
         edges = [(-1, -1), *pairs, (len(got), len(now))]

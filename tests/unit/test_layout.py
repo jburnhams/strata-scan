@@ -508,10 +508,15 @@ def test_the_pieces_of_a_printed_line_are_matched_as_one():
     context = "6 b1 [170,232,400,292] ANTIQUlTlES\n7 b1 [443,231,795,293] AND CURIOSITlES\n8 b1 [100,400,900,440] Body"
     got = layout.type_texts({"lines": []}, context, [[160, 225, 800, 300]], ["ANTIQUITIES AND CURIOSITIES."])
     assert {x["n"]: x["text"] for x in got["lines"]} == {6: "ANTIQUITIES AND CURIOSITIES.", 7: ""}
-    # the pieces already read as the reading does: left as they are
+    # the pieces already read as the reading does, but in two boxes: still set whole on the first (page 29's "ANTIQUITIES", put right
+    # by the page's corrected text in the narrow box of Tesseract's "MIQUE", was set tiny beside "AND CURIOSITIES")
     right = context.replace("lTlES", "ITIES").replace("SITlES", "SITIES")
+    got = layout.type_texts({"lines": []}, right, [[160, 225, 800, 300]], ["ANTIQUITIES AND CURIOSITIES"])
+    assert {x["n"]: x["text"] for x in got["lines"]} == {6: "ANTIQUITIES AND CURIOSITIES", 7: ""}
+    # a line in one piece that already reads right is left as it is
+    whole = "6 b1 [170,232,795,292] ANTIQUITIES AND CURIOSITIES\n8 b1 [100,400,900,440] Body"
     assert (
-        layout.type_texts({"lines": []}, right, [[160, 225, 800, 300]], ["ANTIQUITIES AND CURIOSITIES."])["lines"] == []
+        layout.type_texts({"lines": []}, whole, [[160, 225, 800, 300]], ["ANTIQUITIES AND CURIOSITIES."])["lines"] == []
     )
     # a small line level with a tall one's capitals is another printed line, not a piece of it
     assert not layout._one_band([[278, 720, 813, 770], [449, 722, 658, 730]])
