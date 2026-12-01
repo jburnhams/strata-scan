@@ -80,7 +80,7 @@ def draw(params):
 
 
 def models(readings=None):
-    """The stand-in run function; `readings` maps a picture's path (or a part of it) to what the text model reads in it (a read of a
+    """The stand-in run function; `readings` maps a picture's path (or the start of its file name) to what the text model reads in it (a read of a
     picture of type)."""
     readings = readings or {}
 
@@ -91,8 +91,9 @@ def models(readings=None):
             return {}
         if role == "vision-language":
             image = str(params.get("image") or "")
-            # a picture's reading by its path, or by a part of it (a crop is named by its pixels' hash)
-            said = readings.get(image) or next((v for k, v in readings.items() if k in image), "")
+            # a picture's reading by its path, or by the start of its file name (a crop is named by its pixels' hash)
+            name = os.path.basename(image)
+            said = readings.get(image) or next((v for k, v in readings.items() if name.startswith(k)), "")
             return {"json": {"lines": []}, "text": said}
         raise ValueError(f"no role {role!r}")
 

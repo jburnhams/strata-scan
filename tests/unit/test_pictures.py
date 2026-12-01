@@ -432,7 +432,7 @@ def test_type_is_set_from_its_pictures_own_reading_and_the_picture_is_not_pasted
     run = pipeline.Runner(
         correct=None,
         reread=None,
-        run_model=models({f"/crops/type-{page_id}-": "GOLDEN HAIR FLUID"}),  # its line cut whole from the page
+        run_model=models({f"type-{page_id}-": "GOLDEN HAIR FLUID"}),  # its line cut whole from the page
     )
     png = files.page_png(book, page_id)
     _, tidy = run.tidied(page, png)
@@ -457,7 +457,7 @@ def test_the_reads_of_pictures_of_type_are_planned_ahead(tmp_path, fake_models, 
     with store.session() as s:
         page = s.get(Page, page_id)
     calls = pipeline.Runner(run_model=layout.models_run).rebuild_calls([page])
-    reads = [c for c in calls if f"/crops/type-{page_id}-" in str(c[1].get("image"))]
+    reads = [c for c in calls if os.path.basename(str(c[1].get("image"))).startswith(f"type-{page_id}-")]
     assert len(reads) == 1
     assert reads[0][0] == "vision-language"
     # named by its pixels: the same lines make the same file, so the planned call is the one the page makes
