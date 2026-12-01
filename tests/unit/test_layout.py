@@ -501,3 +501,19 @@ def test_rebuild_page_sets_the_type_from_its_reading_and_not_the_picture(tmp_pat
         png, ocr, str(tmp_path / "o.pdf"), 300, typed, run, type_boxes=[LEFT, RIGHT], type_readings=["X", "Y"]
     )
     assert all(x["text"] not in ("X", "Y") for x in run.calls[-1][1]["texts"]["lines"])  # a person's text wins
+
+
+def test_the_pieces_of_a_printed_line_are_matched_as_one():
+    # Codex on #36: "AND CURIOSITIES", alike enough to the whole line's reading, took it alone, and "ANTIQUITIES" was set too
+    context = "6 b1 [170,232,400,292] ANTIQUlTlES\n7 b1 [443,231,795,293] AND CURIOSITlES\n8 b1 [100,400,900,440] Body"
+    got = layout.type_texts({"lines": []}, context, [[160, 225, 800, 300]], ["ANTIQUITIES AND CURIOSITIES."])
+    assert {x["n"]: x["text"] for x in got["lines"]} == {6: "ANTIQUITIES AND CURIOSITIES.", 7: ""}
+    # the pieces already read as the reading does: left as they are
+    right = context.replace("lTlES", "ITIES").replace("SITlES", "SITIES")
+    assert (
+        layout.type_texts({"lines": []}, right, [[160, 225, 800, 300]], ["ANTIQUITIES AND CURIOSITIES."])["lines"] == []
+    )
+    # a small line level with a tall one's capitals is another printed line, not a piece of it
+    assert not layout._one_band([[278, 720, 813, 770], [449, 722, 658, 730]])
+    assert layout._one_band([[359, 695, 521, 714], [576, 693, 749, 715]])
+    assert not layout._one_band([])

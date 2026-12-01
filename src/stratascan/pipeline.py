@@ -28,6 +28,7 @@ boxes stay, and the result keeps both texts (`ocr["corrected"]`). Its layout is 
 The OCR and correction functions are parameters (`Runner(ocr=..., correct=...)`) only so the strata-models service can be stood in for: by
 default they are the client."""
 
+import hashlib
 import json
 import logging
 import math
@@ -777,16 +778,19 @@ class Runner:
             if crop is None:
                 out.append(None)
                 continue
-            # pictures sharing a crop (type_crops) share its file, so it is read once
-            first = next(f for (f, _), c in zip(boxes, crops, strict=True) if c == crop)
-            path = files.path(page.book_id, "crops", f"type-{page.id}-{first}.png")
-            # written each time: the page may have been drawn again since; the same page makes the same file
+            # named by its pixels: a crop of other lines (a retry from other boxes) or of a page drawn again is another file, so a reading
+            # kept by its file's name (kept.py, the bulk calls) is never given to other lines (Codex on #36); pictures sharing a crop share
+            # its file, read once
             img = read_image(png) if img is None else img
             h, w = img.shape[:2]
             pad = 0.004  # a hair round the lines: their boxes are tight to the ink
             x0, y0 = max(0, round((crop[0] / 1000 - pad) * w)), max(0, round((crop[1] / 1000 - pad) * h))
             x1, y1 = min(w, round((crop[2] / 1000 + pad) * w)), min(h, round((crop[3] / 1000 + pad) * h))
-            cv2.imwrite(path, img[y0:y1, x0:x1])
+            cut = np.ascontiguousarray(img[y0:y1, x0:x1])
+            digest = hashlib.sha256(cut.tobytes() + repr(cut.shape).encode()).hexdigest()[:16]
+            path = files.path(page.book_id, "crops", f"type-{page.id}-{digest}.png")
+            if not os.path.isfile(path):
+                cv2.imwrite(path, cut)
             out.append(path)
         return out
 

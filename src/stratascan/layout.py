@@ -517,9 +517,9 @@ def type_texts(
     `type_boxes`: the text model reading its lines cut whole from the page, `type_crops`; ornate display type the page's reading misread,
     the Helmbold advert's PERFUMERY read "PHRF" and "VEE aaa", too unlike for `with_corrected` to put right). The reading's lines are
     matched to the lines in its crop (`crop_lines`) by likeness, in order (SAME_LINE): a match takes the reading's words, unless the two
-    are near the same (KEPT_LINE: the reading's own typos are not taken). Between two matches (or before
-    the first, after the last), lines the reading has as many of are taken one for one; one reading line for several pieces of one
-    printed line (the reader split it at a wide gap) goes on the first, the others emptied. Anything else is left as it was: a reading
+    are near the same (KEPT_LINE: the reading's own typos are not taken). The pieces the reader split a printed line into (one band) are
+    matched as one, and a printed line takes the reading on its first piece, its others emptied. Between two matches (or before the
+    first, after the last), printed lines the reading has as many of are taken one for one. Anything else is left as it was: a reading
     that cannot be placed is not shared out (it had put lines in the wrong places)."""
     lines = {n: (b, t) for n, b, t in numbered_lines(context)}
     fixed = {int(x["n"]): str(x["text"]) for x in cast("list[dict[str, Any]]", texts.get("lines") or [])}
@@ -528,7 +528,24 @@ def type_texts(
         inside = crop_lines(context, crop) if crop is not None else []
         if not got or not inside:
             continue
-        now = [fixed.get(n, lines[n][1]) for n in inside]
+        # the printed lines: the pieces the reader split one line into (one band), left to right, are matched as one (Codex on #36: a
+        # piece alike enough to the whole line's reading took it, and the other piece was set too, "ANTIQUITIES" twice)
+        units: list[list[int]] = []
+        for n in inside:
+            band = next((u for u in units if _one_band([lines[u[0]][0], lines[n][0]])), None)
+            if band is None:
+                units.append([n])
+            else:
+                band.append(n)
+        units = [sorted(u, key=lambda n: lines[n][0][0]) for u in units]
+        now = [" ".join(fixed.get(n, lines[n][1]) for n in u).strip() for u in units]
+
+        def put(k: int, text: str, units: list[list[int]] = units) -> None:
+            # a printed line takes the reading on its first piece, its other pieces emptied
+            fixed[units[k][0]] = text
+            for n in units[k][1:]:
+                fixed[n] = ""
+
         # the best order-keeping matching of the reading's lines to the page's, by summed likeness (only pairs alike enough)
         sim = [[_like(r, t) for t in now] for r in got]
         best = [[0.0] * (len(now) + 1) for _ in range(len(got) + 1)]
@@ -549,29 +566,30 @@ def type_texts(
         pairs.reverse()
         for r, k in pairs:
             if sim[r][k] < KEPT_LINE:
-                fixed[inside[k]] = got[r]
-        # the gaps round the matches
+                put(k, got[r])
+        # the gaps round the matches: taken one for one only when the reading has as many printed lines there
         edges = [(-1, -1), *pairs, (len(got), len(now))]
         for (r0, k0), (r1, k1) in itertools.pairwise(edges):
             gr, gk = list(range(r0 + 1, r1)), list(range(k0 + 1, k1))
-            if not gr or not gk:
-                continue
-            if len(gr) == len(gk):
+            if gr and len(gr) == len(gk):
                 for r, k in zip(gr, gk, strict=True):
-                    fixed[inside[k]] = got[r]
-            elif len(gr) == 1 and _one_band([lines[inside[k]][0] for k in gk]):
-                fixed[inside[gk[0]]] = got[gr[0]]
-                for k in gk[1:]:
-                    fixed[inside[k]] = ""
+                    put(k, got[r])
     return dict(texts, lines=[{"n": n, "text": t} for n, t in sorted(fixed.items())])
 
 
 def _one_band(boxes: Sequence[Sequence[float]]) -> bool:
-    """Whether boxes (thousandths) lie on one printed line: each overlaps the first by half its height."""
+    """Whether boxes (thousandths) are pieces of one printed line: each overlaps the first in height by half the taller of the two, and they
+    lie side by side, not over each other. A small line beside a tall one ("SOLE AGENT FOR THE" level with the capitals of "Golden Hair
+    Fluid,") overlaps it over all its own height, but is another line."""
     if not boxes:
         return False
-    top, bottom = boxes[0][1], boxes[0][3]
-    return all(min(bottom, b[3]) - max(top, b[1]) >= 0.5 * min(bottom - top, b[3] - b[1]) for b in boxes[1:])
+    first = boxes[0]
+    for b in boxes[1:]:
+        high = min(first[3], b[3]) - max(first[1], b[1])
+        wide = min(first[2], b[2]) - max(first[0], b[0])
+        if high < 0.5 * max(first[3] - first[1], b[3] - b[1]) or wide > 0.25 * min(first[2] - first[0], b[2] - b[0]):
+            return False
+    return True
 
 
 def with_figure_pictures(groups: Mapping[str, Any], png: str, folder: str, context: str = "") -> dict[str, Any]:
