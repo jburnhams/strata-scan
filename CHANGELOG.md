@@ -2,6 +2,15 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-12-01
+
+**One book-wide scale factor (no larger than A4) applied equally to every page; trimmed book/cover images placed in context on a blank page (branch `book-scale-and-context`)**
+Jonathan: "i dont think we respecting oriiginal page size - ie we should calc a scale factor (no bigger than a4) then apply equally to all. also, i think if we cropping to an image then not displaying scaled in context - ie on blank page". Previously `scan_dpi` raised each page's DPI independently to fit A4 (blowing smaller pages up to A4 on 72 dpi scans), and `book_in` replaced the page image with the trimmed cover/spine crop so the PDF page shrank to the crop instead of placing it in context on a blank page.
+- `src/stratascan/export.py`: **new** `A4`, `page_scale` (uniform book-wide scale factor ≤ 1.0 so the largest non-skipped page fits A4), `scaled_dpi`; `load` applies the book's scale factor to scan DPIs for unread-page PDF fallbacks.
+- `src/stratascan/pipeline.py`: **new** `book_scale` and `fit_canvas`; `scan_dpi` uses the book's uniform scale factor (`book_scale`) instead of clamping each page independently; `book_in` writes the trimmed book JPEG (`layout.save_picture`, `as_is=True`) and returns its box and turned scan size; `rebuild_picture` places the trimmed book in context on a blank page of the scan's size (excess blank margin trimmed only if needed to stay within A4, never rescaling the book); `PICTURES` bumped to `3` so existing books remake picture/cover pages.
+- `src/stratascan/layout.py`: `picture_page` accepts `size` for an explicit blank-page canvas when placing pre-cut `images` in context (omitting `image` from the `page-build` params so `page-build` uses `ocr` dimensions and `dpi` directly).
+- `tests/unit/test_pipeline.py`, `tests/unit/test_layout.py`, `tests/unit/test_export.py`, `tests/unit/test_cli.py`, `AGENTS.md`.
+
 ## 2026-11-30
 
 **Each picture of type read from its lines cut whole, and the reading matched to the page's lines by likeness (branch `type-readings-whole-lines`)**

@@ -31,7 +31,6 @@ default they are the client."""
 import hashlib
 import json
 import logging
-import math
 import os
 import threading
 from collections import Counter, deque
@@ -892,25 +891,32 @@ class Runner:
             elif lifted.box is not None:
                 cut = marks.save(lifted, os.path.join(crops, f"{page.id}.marks.jpg"))
                 boxes, made["marks"] = [lifted.box], cut
+        dpi = scan_dpi(page)
+        size: tuple[int, int] | None = None
         if made.get("whole"):
-            book = self.book_in(page, os.path.join(crops, f"{page.id}.book.png")) if made.get("book") else None
-            if book is not None:  # the page as the book photographed, whatever its crop took in
-                png = book
-                high, wide = read_image(png).shape[:2]
-            boxes = [(0, 0, wide, high)]
+            book = self.book_in(page, os.path.join(crops, f"{page.id}.book.jpg")) if made.get("book") else None
+            if book is not None:
+                # place the trimmed book/cover/spine in context on a blank page of the scan's size at the book's scale (Jonathan,
+                # 2026-12-01), rather than shrinking the PDF page to the cropped image
+                cut, box, (whole_w, whole_h) = book
+                wide, high, box = fit_canvas(whole_w, whole_h, box, dpi)
+                boxes, made["book_cut"], size = [box], cut, (wide, high)
+            else:
+                boxes = [(0, 0, wide, high)]
         try:
             run = self.run_model or layout.models_run
-            images = [made["marks"]] if "marks" in made else None
+            images = [made["marks"]] if "marks" in made else [made["book_cut"]] if "book_cut" in made else None
             layout.picture_page(
                 png,
                 boxes,
                 out,
-                scan_dpi(page),
+                dpi,
                 run,
                 crops,
                 images=images,
                 rules="marks" not in made and not made.get("whole"),
                 whole=bool(made.get("whole")),
+                size=size,
             )
         except layout.LayoutError as e:
             files.remove(out)
@@ -948,10 +954,13 @@ class Runner:
             return False
         return page.crop_w * page.crop_h >= 0.95 * scan.width * scan.height
 
-    def book_in(self, page: Page, out: str) -> str | None:
+    def book_in(self, page: Page, out: str) -> tuple[str, tuple[int, int, int, int], tuple[int, int]] | None:
         """The book cut from the page's whole scan (turned by its angle), trimmed of the backdrop it lies on (marks.book_box), written to
-        `out`; None when the scan has no plain backdrop round it. The whole scan, not the page's crop: a crop found for a leaf can cut into
-        a photograph of the spine or the edges, or take in all of the backdrop."""
+        `out` as a JPEG (`layout.save_picture`, as_is=True), with its box `(x, y, w, h)` and the whole turned scan's size `(wide, high)` so
+        it is placed in context on a blank page; None when the scan has no plain backdrop round it. The whole scan, not the page's crop: a
+        crop found for a leaf can cut into a photograph of the spine or the edges, or take in all of the backdrop."""
+        from PIL import Image
+
         with store.session() as s:
             scan = s.get(Scan, page.scan_id)
             src = os.path.join(files.book_dir(page.book_id), scan.file) if scan is not None else None
@@ -971,8 +980,9 @@ class Runner:
         if box is None:
             return None
         x, y, w, h = box
-        cv2.imwrite(out, whole[y : y + h, x : x + w])
-        return out
+        cut = cv2.cvtColor(whole[y : y + h, x : x + w], cv2.COLOR_BGR2RGB)
+        layout.save_picture(Image.fromarray(cut), out, as_is=True)
+        return out, box, (whole.shape[1], whole.shape[0])
 
     def paper_hue(self, book_id: int) -> float | None:
         """The book's paper colour (marks.paper_hue), from its fullest text pages: mostly paper, as no blank page is sure to be."""
@@ -1374,7 +1384,7 @@ class Runner:
 TYPED_WORDS = 1  # words the reading has inside a picture of type for it to be set in type, not kept as a picture: one, as display type is often misread (the 1874 book's page 29 read "MIQUE" and "AD LLRIOSEIL", and its two pictures were pasted over the corrected line)
 
 PICTURES = (
-    2  # how a page with no text is made (rebuild_picture); 2: marks lifted off the paper, covers trimmed to the book
+    3  # how a page with no text is made (rebuild_picture); 3: trimmed books/covers placed in context on a blank page
 )
 
 
@@ -1447,19 +1457,46 @@ def clean_text(ocr: dict[str, Any], sure_words: int, kind: str = "text") -> str:
     return "\n".join(str(lines[i]["text"]) for i in kept_lines(ocr, sure_words, kind))
 
 
-A4 = (8.27, 11.69)  # inches: the largest a book's page is taken to be (Jonathan, 2026-11-28)
+A4 = export.A4  # inches: the largest a book's page is taken to be (Jonathan, 2026-11-28)
 
 
-def scan_dpi(page: Page) -> int:
-    """The scan's resolution, raised so that the scan is at most A4: an Internet Archive PDF can give its pages as their pixels at 72 dpi,
-    which made the third book's pages 32 by 45 inches (and every picture on them too large to shrink)."""
+def book_scale(book_id: int) -> float:
+    """The uniform scale factor (at most 1.0) applied equally to every page of `book_id` so the largest page fits within A4, preserving
+    each page's size relative to the rest of the book (Jonathan, 2026-12-01)."""
+    with store.session() as s:
+        rows = list(
+            s.execute(
+                select(Page.crop_w, Page.crop_h, Scan.dpi)
+                .join(Scan, Page.scan_id == Scan.id)
+                .where(Page.book_id == book_id, Page.kind != "skip")
+            ).all()
+        )
+    return export.page_scale((w, h, d) for w, h, d in rows)
+
+
+def scan_dpi(page: Page, scale: float | None = None) -> int:
+    """The scan's resolution, raised by the book's uniform scale factor (`book_scale`) so that the largest page is at most A4 while every
+    page keeps its size relative to the rest of the book: an Internet Archive PDF can give its pages as their pixels at 72 dpi, which made
+    the third book's pages 32 by 45 inches."""
     with store.session() as s:
         scan = s.get(Scan, page.scan_id)
-    dpi = (scan.dpi if scan is not None else None) or 300
-    if page.crop_w and page.crop_h:  # the page, not its scan: a spread is two pages wide
-        short, long = sorted((page.crop_w, page.crop_h))
-        dpi = max(dpi, math.ceil(short / A4[0]), math.ceil(long / A4[1]))
-    return dpi
+    return export.scaled_dpi(
+        scan.dpi if scan is not None else None, book_scale(page.book_id) if scale is None else scale
+    )
+
+
+def fit_canvas(
+    wide: int, high: int, box: tuple[int, int, int, int], dpi: int
+) -> tuple[int, int, tuple[int, int, int, int]]:
+    """(wide, high, box) of a blank page holding a cropped image `box` at its own scale (`dpi`), trimmed of excess blank margin only if the
+    scan's canvas would exceed A4 at `dpi`."""
+    x, y, w, h = box
+    a4_w, a4_h = A4 if wide <= high else (A4[1], A4[0])
+    nw = max(w, min(wide, int(a4_w * dpi)))
+    nh = max(h, min(high, int(a4_h * dpi)))
+    nx = x if nw == wide else max(0, min(nw - w, x - (wide - nw) // 2))
+    ny = y if nh == high else max(0, min(nh - h, y - (high - nh) // 2))
+    return nw, nh, (nx, ny, w, h)
 
 
 def renumber(book_id: int) -> None:

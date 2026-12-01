@@ -654,16 +654,22 @@ def picture_page(
     images: list[str] | None = None,
     rules: bool = True,
     whole: bool = False,
+    size: tuple[int, int] | None = None,
 ) -> None:
     """A page with no text set again: its pictures (page pixels [x, y, w, h]) cut from the scan onto clean paper, in colour when printed in
-            colour (`cut_picture`, into the folder `crops`), its rules drawn; no pictures, a blank page of its size (Jonathan, 2026-11-26: blanks as
-            true blanks, only pictures and patterns kept from the scan). `images`: the pictures already made (marks lifted off the paper, in
-        marks.py), one for each box, in place of cutting them; `rules`: draw the page's rules (none round handwriting). `whole`: the scan kept as
-    it is (a cover, a pattern, the book photographed), cut but not made paper-white: a cloth cover is no engraving on paper."""
+    colour (`cut_picture`, into the folder `crops`), its rules drawn; no pictures, a blank page of its size (Jonathan, 2026-11-26: blanks as
+    true blanks, only pictures and patterns kept from the scan). `images`: the pictures already made (marks lifted off the paper, in
+    marks.py, or a trimmed cover/book in pipeline.book_in), one for each box, in place of cutting them; `rules`: draw the page's rules
+    (none round handwriting or covers). `whole`: the scan kept as it is (a cover, a pattern, the book photographed), cut but not made
+    paper-white: a cloth cover is no engraving on paper. `size`: explicit blank-page dimensions `(wide, high)` when placing pre-cut
+    `images` in context on a blank page whose size differs from `png`."""
     from PIL import Image
 
-    with Image.open(png) as im:
-        wide, high = im.size
+    if size is not None:
+        wide, high = size
+    else:
+        with Image.open(png) as im:
+            wide, high = im.size
     folder = crops or os.path.dirname(out)
     figures = [
         {
@@ -680,12 +686,13 @@ def picture_page(
     params: dict[str, Any] = {
         "ocr": {"width": wide, "height": high, "lines": []},
         "groups": {"blocks": [], "figures": figures},
-        "image": png,
         "dpi": dpi,
         "out": out,
         "png": False,
         "rules": rules and bool(boxes),
     }
+    if size is None:  # page-build checks image size against ocr width/height; omit when using an explicit blank canvas
+        params["image"] = png
     run("page-build", params, DRAW)
 
 

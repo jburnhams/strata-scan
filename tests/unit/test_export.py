@@ -1,5 +1,7 @@
 """export.py: how printed lines become paragraphs, which lines are running heads, and the files a book gives."""
 
+import pytest
+
 from stratascan import export
 
 
@@ -154,3 +156,13 @@ def test_a_line_part_text_part_page_number_is_text():
         {"role": "body", "lines": [[100, 100, 500, 30]]},
     ]
     assert "the last words" in export.page_markdown(laid_page(lines, blocks), [])
+
+
+def test_page_scale_applies_equally_across_a_book():
+    assert export.page_scale([(0, 0, 72), (1800, 2700, 300)]) == 1.0
+    assert export.scaled_dpi(None, 1.0) == 300
+    # 10x14" page and 8x12" page at different dpis: scale is 8.27/10, applied equally to both
+    scale = export.page_scale([(1000, 1400, 100), (1600, 2400, 200)])
+    assert scale == pytest.approx(export.A4[0] / 10.0)
+    assert export.scaled_dpi(100, scale) == 121
+    assert export.scaled_dpi(200, scale) == 242

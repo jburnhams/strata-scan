@@ -275,6 +275,23 @@ def test_a_picture_page_is_its_pictures_on_clean_paper(tmp_path):
     assert params["ocr"]["lines"] == []
     layout.picture_page(str(png), [], str(tmp_path / "b.pdf"), 300, run)  # nothing on it: a true blank
     assert run.calls[-1][1]["groups"]["figures"] == []
+    cut_img = tmp_path / "book.jpg"
+    Image.new("RGB", (600, 1200), (60, 90, 70)).save(cut_img, "JPEG")
+    layout.picture_page(
+        str(png),
+        [(300, 200, 600, 1200)],
+        str(tmp_path / "c.pdf"),
+        300,
+        run,
+        images=[str(cut_img)],
+        rules=False,
+        whole=True,
+        size=(1200, 1600),
+    )
+    placed = run.calls[-1][1]
+    assert "image" not in placed
+    assert (placed["ocr"]["width"], placed["ocr"]["height"]) == (1200, 1600)
+    assert placed["groups"]["figures"][0]["box"] == [250.0, 125.0, 750.0, 875.0]
     colour = tmp_path / "c.png"
     im = Image.new("RGB", (400, 400), (230, 215, 180))
     im.paste((200, 30, 30), (100, 100, 300, 300))
