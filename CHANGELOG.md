@@ -10,6 +10,17 @@ Jonathan: "i dont think we respecting oriiginal page size - ie we should calc a 
 - `src/stratascan/pipeline.py`: **new** `book_scale` and `fit_canvas`; `scan_dpi` uses the book's uniform scale factor (`book_scale`) instead of clamping each page independently; `book_in` writes the trimmed book JPEG (`layout.save_picture`, `as_is=True`) and returns its box and turned scan size; `rebuild_picture` places the trimmed book in context on a blank page of the scan's size (excess blank margin trimmed only if needed to stay within A4, never rescaling the book); `PICTURES` bumped to `3` so existing books remake picture/cover pages.
 - `src/stratascan/layout.py`: `picture_page` accepts `size` for an explicit blank-page canvas when placing pre-cut `images` in context (omitting `image` from the `page-build` params so `page-build` uses `ocr` dimensions and `dpi` directly).
 - `tests/unit/test_pipeline.py`, `tests/unit/test_layout.py`, `tests/unit/test_export.py`, `tests/unit/test_cli.py`, `AGENTS.md`.
+- Review (Codex on #39): `rebuild_one` and `rebuild_picture` record the effective `dpi` in rebuild metadata (`ocr["gate"]` and `rebuilt/<id>.pdf.json`), and `made()` compares it against the page's current `scan_dpi` so existing text or picture pages are rebuilt whenever the book's uniform scale changes.
+
+**A printed line in pieces is joined from its own words when it is near its picture's reading (branch `claude/project-thread-sxtvfs`)**
+Codex on #37 (merged with the finding open; Jonathan: monitoring a PR means fixing what its review finds): a split line already near the reading (KEPT_LINE) was set whole from the reading's wording, so the reading's typos came back ("Publiic" for Public), which #36's KEPT_LINE had kept out.
+- `src/stratascan/layout.py`: `type_texts` sets such a line whole on its first piece from its own words (the page's corrected text where there is one), joined; the reading's wording is taken only where the line is unlike it.
+- `tests/unit/test_layout.py`.
+
+**A printed line in pieces is always set whole from its picture's reading (branch `type-pieces-set-whole`)**
+After #36 was deployed and the 1874 book's six pages with pictures of type were set again, pages 18, 20, 23 and 36 came out right and 35 stayed right, but page 29's heading was set as a tiny "ANTIQUITIES" beside a large "AND CURIOSITIES" (the gate: "type of the wrong size"). The page's corrected text had already put each piece right, so, joined, they matched the reading and were left as two pieces, and "ANTIQUITIES" was set in the narrow box Tesseract had drawn round its "MIQUE".
+- `src/stratascan/layout.py`: `type_texts` puts the reading on the first piece of a printed line in pieces (its others emptied) whenever the two match, not only when they differ; a line in one piece that already reads right is still left as it is.
+- `tests/unit/test_layout.py`.
 
 ## 2026-11-30
 

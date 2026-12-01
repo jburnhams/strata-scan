@@ -525,12 +525,35 @@ def test_the_pieces_of_a_printed_line_are_matched_as_one():
     context = "6 b1 [170,232,400,292] ANTIQUlTlES\n7 b1 [443,231,795,293] AND CURIOSITlES\n8 b1 [100,400,900,440] Body"
     got = layout.type_texts({"lines": []}, context, [[160, 225, 800, 300]], ["ANTIQUITIES AND CURIOSITIES."])
     assert {x["n"]: x["text"] for x in got["lines"]} == {6: "ANTIQUITIES AND CURIOSITIES.", 7: ""}
-    # the pieces already read as the reading does: left as they are
+    # the pieces already read as the reading does, but in two boxes: still set whole on the first (page 29's "ANTIQUITIES", put right
+    # by the page's corrected text in the narrow box of Tesseract's "MIQUE", was set tiny beside "AND CURIOSITIES")
     right = context.replace("lTlES", "ITIES").replace("SITlES", "SITIES")
+    got = layout.type_texts({"lines": []}, right, [[160, 225, 800, 300]], ["ANTIQUITIES AND CURIOSITIES"])
+    assert {x["n"]: x["text"] for x in got["lines"]} == {6: "ANTIQUITIES AND CURIOSITIES", 7: ""}
+    # a line in one piece that already reads right is left as it is
+    whole = "6 b1 [170,232,795,292] ANTIQUITIES AND CURIOSITIES\n8 b1 [100,400,900,440] Body"
     assert (
-        layout.type_texts({"lines": []}, right, [[160, 225, 800, 300]], ["ANTIQUITIES AND CURIOSITIES."])["lines"] == []
+        layout.type_texts({"lines": []}, whole, [[160, 225, 800, 300]], ["ANTIQUITIES AND CURIOSITIES."])["lines"] == []
     )
     # a small line level with a tall one's capitals is another printed line, not a piece of it
     assert not layout._one_band([[278, 720, 813, 770], [449, 722, 658, 730]])
     assert layout._one_band([[359, 695, 521, 714], [576, 693, 749, 715]])
     assert not layout._one_band([])
+
+
+def test_a_printed_line_in_pieces_is_joined_from_its_own_words_when_near_the_reading():
+    # Codex on #37: joining a split line that already reads right took the reading's wording, and with it its typo ("Publiic")
+    context = (
+        "17 b1 [276,809,520,829] Patronage of the Public\n18 b1 [540,809,829,829] is Respectfully Solicited.\n"
+        "30 b2 [100,950,900,980] Body below"
+    )
+    reading = "Patronage of the Publiic is Respectfully Solicited."
+    got = layout.type_texts({"lines": []}, context, [[260, 800, 840, 840]], [reading])
+    assert {x["n"]: x["text"] for x in got["lines"]} == {
+        17: "Patronage of the Public is Respectfully Solicited.",
+        18: "",
+    }  # set whole on the first piece, in its own words
+    # its own words are the page's corrected text where there is one
+    fixed = {"lines": [{"n": 17, "text": "Patronage of the Public,"}]}
+    got = layout.type_texts(fixed, context, [[260, 800, 840, 840]], [reading])
+    assert {x["n"]: x["text"] for x in got["lines"]}[17] == "Patronage of the Public, is Respectfully Solicited."

@@ -819,6 +819,30 @@ def test_a_book_scales_uniformly_so_its_largest_page_is_at_most_a4(make_book, ru
     assert (w, h) == (300, 2400)  # the cropped image itself is never rescaled
     assert 0 <= nx <= nw - w
     assert 0 <= ny <= nh - h
+    # made() invalidates cached rebuilt PDFs (text and picture) whenever the book's effective dpi changes
+    out = files.rebuilt_pdf(b, small.id)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "wb") as f:
+        f.write(b"%PDF")
+    with store.session() as s:
+        p = s.get(Page, small.id)
+        p.kind = "text"
+        p.text = "hello"
+        p.ocr = {"lines": [{"text": "hello", "box": [0, 0, 10, 10]}], "gate": {"passed": True, "kind": "text"}}
+    assert not pipeline.made(next(p for p in pages_of(b) if p.id == small.id))  # no dpi recorded yet
+    with store.session() as s:
+        p = s.get(Page, small.id)
+        p.ocr = dict(p.ocr, gate={"passed": True, "kind": "text", "dpi": 500})
+    assert pipeline.made(next(p for p in pages_of(b) if p.id == small.id))
+    with store.session() as s:
+        s.get(Scan, big.scan_id).dpi = 72  # makes the book's scale change, raising small's effective dpi
+    assert not pipeline.made(next(p for p in pages_of(b) if p.id == small.id))
+    with open(out + ".json", "w", encoding="utf-8") as f:
+        json.dump({"way": pipeline.PICTURES, "kind": "text", "dpi": 500}, f)
+    assert not pipeline.made(next(p for p in pages_of(b) if p.id == small.id))
+    with open(out + ".json", "w", encoding="utf-8") as f:
+        json.dump({"way": pipeline.PICTURES, "kind": "text", "dpi": pipeline.scan_dpi(small)}, f)
+    assert pipeline.made(next(p for p in pages_of(b) if p.id == small.id))
 
 
 def test_a_books_shortlist_is_the_faces_its_sample_named_most(make_book, runner):

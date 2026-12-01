@@ -666,7 +666,8 @@ class Runner:
         if pages is None:
             # a page already made as it would be made now is kept: its type fit cost minutes and its layout cents (Jonathan, 2026-11-26:
             # "we should be smart enough to not redo stuff"). Pages named are made again whatever they hold.
-            todo = [p for p in todo if not made(p)]
+            scale = book_scale(book_id)
+            todo = [p for p in todo if not made(p, scan_dpi(p, scale))]
             if not todo:
                 return
         # the worst read first (stable, so reading order among equals): whoever looks while it runs sees the pages most likely to fail the gate
@@ -765,7 +766,7 @@ class Runner:
                 }
                 # a new dict: SQLAlchemy does not see a JSON column change in place. `type`: the font shortlist this page was set with
                 kept = {"faces": used, "plain": plain, "asked": faces is None}
-                p.ocr = dict(p.ocr, gate=dict(record, kind=page.kind), type=kept)
+                p.ocr = dict(p.ocr, gate=dict(record, kind=page.kind, dpi=dpi), type=kept)
 
     def type_reads(self, page: Page, png: str, context: str, boxes: list[tuple[int, list[float]]]) -> list[str | None]:
         """For each picture of type, the picture of its lines cut whole from the page (`layout.type_crop`, written once to crops/; None where
@@ -935,6 +936,7 @@ class Runner:
             "whole": bool(made.get("whole")),
             "marks": "marks" in made,
             "kind": page.kind,
+            "dpi": dpi,
             "way": PICTURES,
         }
         with open(out + ".json", "w", encoding="utf-8") as f:  # how it was made, read or not (made)
@@ -1388,22 +1390,29 @@ PICTURES = (
 )
 
 
-def made(page: Page) -> bool:
+def made(page: Page, dpi: int | None = None) -> bool:
     """Whether the page's rebuilt PDF is the one the rebuild would make now: a text page set and passed by the gate; any other page made the
-    current way (PICTURES). Either as the kind it is now: a page whose kind a person changed is made again. Editing its text removes the PDF."""
+    current way (PICTURES). Either as the kind and effective `dpi` it has now: changing a page's kind or the book's scale invalidates it.
+    Editing its text removes the PDF."""
     if not os.path.isfile(files.rebuilt_pdf(page.book_id, page.id)):
         return False
+    want = scan_dpi(page) if dpi is None else dpi
     try:
         with open(files.rebuilt_pdf(page.book_id, page.id) + ".json", encoding="utf-8") as f:
             how = cast("dict[str, Any] | None", json.load(f))
     except (OSError, ValueError):
         how = None  # set in type, or made before the way was written down
     if how is not None:
-        return how.get("way") == PICTURES and how.get("kind") == page.kind
+        return how.get("way") == PICTURES and how.get("kind") == page.kind and how.get("dpi") == want
     if not typeset(page):
         return False
     verdict = cast("dict[str, Any]", (page.ocr or {}).get("gate") or {})
-    return bool(verdict.get("passed")) and verdict.get("kind", "text") == page.kind and "way" not in verdict
+    return (
+        bool(verdict.get("passed"))
+        and verdict.get("kind", "text") == page.kind
+        and "way" not in verdict
+        and verdict.get("dpi") == want
+    )
 
 
 def typeset(page: Page) -> bool:
