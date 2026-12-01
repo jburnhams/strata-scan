@@ -2,6 +2,13 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-12-01
+
+**A printed line in pieces is always set whole from its picture's reading (branch `type-pieces-set-whole`)**
+After #36 was deployed and the 1874 book's six pages with pictures of type were set again, pages 18, 20, 23 and 36 came out right and 35 stayed right, but page 29's heading was set as a tiny "ANTIQUITIES" beside a large "AND CURIOSITIES" (the gate: "type of the wrong size"). The page's corrected text had already put each piece right, so, joined, they matched the reading and were left as two pieces, and "ANTIQUITIES" was set in the narrow box Tesseract had drawn round its "MIQUE".
+- `src/stratascan/layout.py`: `type_texts` puts the reading on the first piece of a printed line in pieces (its others emptied) whenever the two match, not only when they differ; a line in one piece that already reads right is still left as it is.
+- `tests/unit/test_layout.py`.
+
 ## 2026-11-30
 
 **Each picture of type read from its lines cut whole, and the reading matched to the page's lines by likeness (branch `type-readings-whole-lines`)**
