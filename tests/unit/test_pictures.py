@@ -425,12 +425,14 @@ def test_type_is_set_from_its_pictures_own_reading_and_the_picture_is_not_pasted
     from pypdf import PdfReader
 
     dpi = 200
-    book, page_id, fig, (x, y, w, h) = type_page(tmp_path, dpi)
+    book, page_id, _fig, (x, y, w, h) = type_page(tmp_path, dpi)
     with store.session() as s:
         page = s.get(Page, page_id)
     # the picture read alone: what an ornate face misread by Tesseract reads as (here a word the scan's line lacks, to see it used)
     run = pipeline.Runner(
-        correct=None, reread=None, run_model=models({files.figure_png(book, fig): "GOLDEN HAIR FLUID"})
+        correct=None,
+        reread=None,
+        run_model=models({f"type-{page_id}-": "GOLDEN HAIR FLUID"}),  # its line cut whole from the page
     )
     png = files.page_png(book, page_id)
     _, tidy = run.tidied(page, png)
@@ -450,11 +452,14 @@ def test_the_reads_of_pictures_of_type_are_planned_ahead(tmp_path, fake_models, 
     # every Claude call in bulk (Jonathan, 2026-11-27): each picture of type is read from its cut in the rebuild's planned calls
     from page_build import numbered
 
-    book, page_id, fig, _ = type_page(tmp_path)
+    _book, page_id, _fig, _ = type_page(tmp_path)
     fake_models.results = {"page-build": lambda p: {"text": numbered(p["ocr"])}}
     with store.session() as s:
         page = s.get(Page, page_id)
     calls = pipeline.Runner(run_model=layout.models_run).rebuild_calls([page])
-    reads = [c for c in calls if c[1].get("image") == files.figure_png(book, fig)]
+    reads = [c for c in calls if os.path.basename(str(c[1].get("image"))).startswith(f"type-{page_id}-")]
     assert len(reads) == 1
     assert reads[0][0] == "vision-language"
+    # named by its pixels: the same lines make the same file, so the planned call is the one the page makes
+    again = pipeline.Runner(run_model=layout.models_run).rebuild_calls([page])
+    assert [c for c in again if c in reads] == reads

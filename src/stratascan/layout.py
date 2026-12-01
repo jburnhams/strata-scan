@@ -457,72 +457,139 @@ def set_type_figures(
     return dict(groups, figures=[f for f in figs if f.get("kind") == "rule" or not mostly_over(f.get("box"), drop)])
 
 
-def _crop_span(words: Sequence[str], line: Sequence[float], box: Sequence[float]) -> tuple[int, int]:
-    """The words of a line (by where each one's middle falls along it, counted in characters) that lie across a picture's width: (first,
-    after last). A line's words have no boxes here, so their places are reckoned from the line's box and the letters before them."""
-    lw = line[2] - line[0]
-    if lw <= 0 or not words:
-        return 0, len(words)
-    a, b = (box[0] - line[0]) / lw, (box[2] - line[0]) / lw
-    total = sum(len(w) for w in words) + max(0, len(words) - 1)
-    at = 0
-    inside: list[int] = []
-    for i, w in enumerate(words):
-        mid = (at + len(w) / 2) / max(1, total)
-        if a <= mid <= b:
-            inside.append(i)
-        at += len(w) + 1
-    if not inside:  # no word's middle in it: the place it would go
-        k = sum(1 for i, w in enumerate(words) if (sum(len(x) + 1 for x in words[:i]) + len(w) / 2) / max(1, total) < a)
-        return k, k
-    return inside[0], inside[-1] + 1
+def type_crop(context: str, type_boxes: Sequence[Sequence[float]], box: Sequence[float]) -> list[float] | None:
+    """The part of the page to read for a picture of type: its lines (`type_lines`) at their full width, with every other piece of the same
+    printed lines (`_one_band`: the reader splits a line of display type at its wide gaps, "MIQUE" and "AD LLRIOSEIL" for ANTIQUITIES AND
+    CURIOSITIES), together, in thousandths; None when it holds no line. Its own cut slices words and catches slivers of the lines round
+    it ("Punch.—Gone to s", "ANTIQUITIES / OF A", "Golden Hair Flu"), and a reading of those set in their place cut the lines short."""
+    lines = {n: b for n, b, _ in numbered_lines(context)}
+    held = [lines[n] for n in type_lines(context, type_boxes, box) if n in lines]
+    if not held:
+        return None
+    held += [b for b in lines.values() if b not in held and any(_one_band([h, b]) for h in held)]
+    return [min(b[0] for b in held), min(b[1] for b in held), max(b[2] for b in held), max(b[3] for b in held)]
+
+
+def type_crops(context: str, type_boxes: Sequence[Sequence[float]]) -> list[list[float] | None]:
+    """`type_crop` of each picture of type, those that overlap made one (their union, for each of them): two pictures sharing a printed line
+    are read once, together, as one (the 1874 book's page 29: read apart, the second's clipped reading "NTIQUITIES AND CURIOSITIE" won)."""
+    crops = [type_crop(context, type_boxes, b) for b in type_boxes]
+    merged = True
+    while merged:
+        merged = False
+        for i, a in enumerate(crops):
+            for j, b in enumerate(crops):
+                if i < j and a is not None and b is not None and a != b and _over(a, b) > 0:
+                    u = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+                    crops = [u if c in (a, b) else c for c in crops]
+                    merged = True
+                    break
+            if merged:
+                break
+    return crops
+
+
+def crop_lines(context: str, crop: Sequence[float]) -> list[int]:
+    """The numbered lines whose middle lies in a crop (`type_crop`), top to bottom by their middles (a line of tall capitals starts above a
+    small line beside it: by their tops "Golden Hair Fluid," came before "SOLE AGENT FOR THE", read the other way round), left to right."""
+    out = [
+        (n, (b[1] + b[3]) / 2, b[0])
+        for n, b, _ in numbered_lines(context)
+        if crop[0] <= (b[0] + b[2]) / 2 <= crop[2] and crop[1] <= (b[1] + b[3]) / 2 <= crop[3]
+    ]
+    return [n for n, _, _ in sorted(out, key=lambda t: (round(t[1]), t[2]))]
+
+
+SAME_LINE = 0.5  # likeness (difflib's ratio, letters only) at which a reading's line is taken for a line of the page
+KEPT_LINE = (
+    0.97  # likeness at which a line is left as it is: the reading's typos are not taken for its ("Publiic" for Public)
+)
+
+
+def _like(a: str, b: str) -> float:
+    return SequenceMatcher(None, letters(a).lower(), letters(b).lower(), autojunk=False).ratio()
 
 
 def type_texts(
     texts: Mapping[str, Any], context: str, type_boxes: Sequence[Sequence[float]], readings: Sequence[str]
 ) -> dict[str, Any]:
-    """page-text-fix's answer with the lines of each picture of type (`type_lines`) put as that picture's own reading says (`readings`, in
-    the order of `type_boxes`: the text model reading the picture cut from the page, ornate display type the page's reading misread:
-    the Helmbold advert's PERFUMERY read "PHRF" and "VEE aaa", too unlike for `with_corrected` to put right). Its lines top to bottom take
-    the reading's lines one for one when there are as many, else shared among them in order. On each line the reading takes the place of
-    the words across the picture's width only (`_crop_span`), so a picture cut from part of a line keeps the rest ("GOODS" of "TOYS AND
-    FANCY GOODS"), and two pictures sharing a line each put their own part ("ANTIQUITIES" and "CURIOSITIES" round "AND"; Codex on #35).
-    A picture whose reading is empty leaves its lines as they were."""
+    """page-text-fix's answer with the lines of each picture of type put as that picture's reading says (`readings`, in the order of
+    `type_boxes`: the text model reading its lines cut whole from the page, `type_crops`; ornate display type the page's reading misread,
+    the Helmbold advert's PERFUMERY read "PHRF" and "VEE aaa", too unlike for `with_corrected` to put right). The reading's lines are
+    matched to the lines in its crop (`crop_lines`) by likeness, in order (SAME_LINE): a match takes the reading's words, unless the two
+    are near the same (KEPT_LINE: the reading's own typos are not taken). The pieces the reader split a printed line into (one band) are
+    matched as one, and a printed line takes the reading on its first piece, its others emptied. Between two matches (or before the
+    first, after the last), printed lines the reading has as many of are taken one for one. Anything else is left as it was: a reading
+    that cannot be placed is not shared out (it had put lines in the wrong places)."""
     lines = {n: (b, t) for n, b, t in numbered_lines(context)}
     fixed = {int(x["n"]): str(x["text"]) for x in cast("list[dict[str, Any]]", texts.get("lines") or [])}
-    parts: dict[int, list[tuple[Sequence[float], str]]] = {}
-    for box, reading in zip(type_boxes, readings, strict=True):
+    for crop, reading in zip(type_crops(context, type_boxes), readings, strict=True):
         got = [ln.strip() for ln in reading.splitlines() if ln.strip()]
-        inside = sorted(type_lines(context, type_boxes, box), key=lambda n: (lines[n][0][1], lines[n][0][0]))
+        inside = crop_lines(context, crop) if crop is not None else []
         if not got or not inside:
             continue
-        for i, n in enumerate(inside):  # an even share of the reading's lines each, in order
-            lo, hi = i * len(got) // len(inside), (i + 1) * len(got) // len(inside)
-            if hi > lo:
-                parts.setdefault(n, []).append((box, " ".join(got[lo:hi])))
-    for n, given in parts.items():
-        line, said = lines[n]
-        words = fixed.get(n, said).split()
-        spans = sorted((*_crop_span(words, line, box), text) for box, text in given)
-        out: list[str] = []
-        at = 0
-        # all placed on the line's words as they were, left to right; an overlap is the earlier's
-        for i, j, text in spans:
-            if i < at:
-                continue
-            gap, said_here = words[at:i], text.split()
-            # a reading may run a word past its picture's edge ("ANTIQUITIES AND" over "AND"): a kept word it repeats is not set twice
-            while gap and out and letters(gap[0]) == letters(out[-1]):
-                gap = gap[1:]
-            while gap and said_here and letters(gap[-1]) == letters(said_here[0]):
-                gap = gap[:-1]
-            out += gap + said_here
-            at = j
-        rest = words[at:]
-        while rest and out and letters(rest[0]) == letters(out[-1]):
-            rest = rest[1:]
-        fixed[n] = " ".join(out + rest)
+        # the printed lines: the pieces the reader split one line into (one band), left to right, are matched as one (Codex on #36: a
+        # piece alike enough to the whole line's reading took it, and the other piece was set too, "ANTIQUITIES" twice)
+        units: list[list[int]] = []
+        for n in inside:
+            band = next((u for u in units if _one_band([lines[u[0]][0], lines[n][0]])), None)
+            if band is None:
+                units.append([n])
+            else:
+                band.append(n)
+        units = [sorted(u, key=lambda n: lines[n][0][0]) for u in units]
+        now = [" ".join(fixed.get(n, lines[n][1]) for n in u).strip() for u in units]
+
+        def put(k: int, text: str, units: list[list[int]] = units) -> None:
+            # a printed line takes the reading on its first piece, its other pieces emptied
+            fixed[units[k][0]] = text
+            for n in units[k][1:]:
+                fixed[n] = ""
+
+        # the best order-keeping matching of the reading's lines to the page's, by summed likeness (only pairs alike enough)
+        sim = [[_like(r, t) for t in now] for r in got]
+        best = [[0.0] * (len(now) + 1) for _ in range(len(got) + 1)]
+        for i in range(1, len(got) + 1):
+            for j in range(1, len(now) + 1):
+                take = best[i - 1][j - 1] + sim[i - 1][j - 1] if sim[i - 1][j - 1] >= SAME_LINE else -1.0
+                best[i][j] = max(best[i - 1][j], best[i][j - 1], take)
+        pairs: list[tuple[int, int]] = []
+        i, j = len(got), len(now)
+        while i and j:
+            if sim[i - 1][j - 1] >= SAME_LINE and best[i][j] == best[i - 1][j - 1] + sim[i - 1][j - 1]:
+                pairs.append((i - 1, j - 1))
+                i, j = i - 1, j - 1
+            elif best[i - 1][j] >= best[i][j - 1]:
+                i -= 1
+            else:
+                j -= 1
+        pairs.reverse()
+        for r, k in pairs:
+            if sim[r][k] < KEPT_LINE:
+                put(k, got[r])
+        # the gaps round the matches: taken one for one only when the reading has as many printed lines there
+        edges = [(-1, -1), *pairs, (len(got), len(now))]
+        for (r0, k0), (r1, k1) in itertools.pairwise(edges):
+            gr, gk = list(range(r0 + 1, r1)), list(range(k0 + 1, k1))
+            if gr and len(gr) == len(gk):
+                for r, k in zip(gr, gk, strict=True):
+                    put(k, got[r])
     return dict(texts, lines=[{"n": n, "text": t} for n, t in sorted(fixed.items())])
+
+
+def _one_band(boxes: Sequence[Sequence[float]]) -> bool:
+    """Whether boxes (thousandths) are pieces of one printed line: each overlaps the first in height by half the taller of the two, and they
+    lie side by side, not over each other. A small line beside a tall one ("SOLE AGENT FOR THE" level with the capitals of "Golden Hair
+    Fluid,") overlaps it over all its own height, but is another line."""
+    if not boxes:
+        return False
+    first = boxes[0]
+    for b in boxes[1:]:
+        high = min(first[3], b[3]) - max(first[1], b[1])
+        wide = min(first[2], b[2]) - max(first[0], b[0])
+        if high < 0.5 * max(first[3] - first[1], b[3] - b[1]) or wide > 0.25 * min(first[2] - first[0], b[2] - b[0]):
+            return False
+    return True
 
 
 def with_figure_pictures(groups: Mapping[str, Any], png: str, folder: str, context: str = "") -> dict[str, Any]:
