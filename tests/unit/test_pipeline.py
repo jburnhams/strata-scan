@@ -1045,3 +1045,89 @@ def test_handwritten_mode_reads_with_vlm_and_exports_markdown(tmp_path, monkeypa
     monkeypatch.setenv("STRATASCAN_HANDWRITING", "off")
     r2.run(pipeline.Task(book_id, ("read",)))
     assert "handwriting reading is off" in (book(book_id).error or "")
+
+
+def test_photos_mode_crops_pairs_merges_orients_and_exports(tmp_path):
+    """mode='photos' crops ADF photo scans, pairs rotated passes visually while keeping front/back adjacency, merges
+    with streak removal, orients upright via VLM, exports adjacent PNGs in export/photos/ and book.zip, and keeps
+    merged scans across manual re-renders."""
+    import cv2
+    import numpy as np
+
+    def synth_photo(seed: int, label: str) -> np.ndarray:
+        rng = np.random.default_rng(seed)
+        img = cv2.GaussianBlur(rng.integers(40, 180, size=(240, 360, 3), dtype=np.uint8), (5, 5), 0)
+        cv2.rectangle(img, (20, 20), (140, 100), (200, 90, 40), -1)
+        cv2.circle(img, (260, 70), 36, (40, 190, 80), -1)
+        cv2.putText(img, label, (35, 180), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (240, 240, 240), 3, cv2.LINE_AA)
+        return np.ascontiguousarray(img)
+
+    def on_adf(photo: np.ndarray, streak_x: int | None = None) -> np.ndarray:
+        ph, pw = photo.shape[:2]
+        page = np.full((520, 480, 3), 255, dtype=np.uint8)
+        active_h = ph + 16
+        page[:active_h, :] = np.array([108, 102, 92], dtype=np.uint8)
+        x0 = (480 - pw) // 2
+        page[8 : 8 + ph, x0 : x0 + pw] = photo
+        if streak_x is not None:
+            page[:active_h, streak_x : streak_x + 2] = 252
+        return page
+
+    folder = tmp_path / "photos_batch"
+    folder.mkdir()
+    front1 = synth_photo(1, "FRONT 1")
+    back1 = synth_photo(2, "BACK 1")
+    single2 = synth_photo(3, "SINGLE 2")
+
+    # Adjacent filenames: 01 front, 02 back, 03 single, then rotated pass2 copies of front & back
+    cv2.imwrite(str(folder / "Scan_01.png"), on_adf(front1, streak_x=180))
+    cv2.imwrite(str(folder / "Scan_02.png"), on_adf(back1))
+    cv2.imwrite(str(folder / "Scan_03.png"), on_adf(single2, streak_x=200))
+    cv2.imwrite(str(folder / "Scan_01 (2).png"), on_adf(np.ascontiguousarray(np.rot90(front1, 1)), streak_x=220))
+    cv2.imwrite(str(folder / "Scan_02 (2).png"), on_adf(np.ascontiguousarray(np.rot90(back1, 3))))
+
+    with store.session() as s:
+        b = Book(title="Family Photos", source=str(folder), mode="photos")
+        s.add(b)
+        s.flush()
+        book_id = b.id
+
+    def fake_vlm(role: str, params: dict, model: str | None):
+        assert role == "vision-language"
+        assert "photograph" in params["prompt"].lower()
+        return {"text": "180"}  # request 180° upright turn
+
+    r = pipeline.Runner(ocr=lambda *_: {}, correct=None, reread=None, run_model=fake_vlm, osd=None)
+    r.run(pipeline.Task(book_id, pipeline.STAGES))
+    assert book(book_id).error is None
+
+    ps = pages_of(book_id)
+    assert len(ps) == 3  # 5 raw scans -> 2 merged pairs + 1 single scan
+    assert [p.kind for p in ps] == ["picture", "picture", "picture"]
+    assert all(p.angle == 180.0 for p in ps)
+    # Paired photos record paired_scan_id; single scan has paired_scan_id=None
+    assert ps[0].ocr is not None
+    assert ps[0].ocr["paired_scan_id"] is not None
+    assert ps[1].ocr is not None
+    assert ps[1].ocr["paired_scan_id"] is not None
+    assert ps[2].ocr is not None
+    assert ps[2].ocr["paired_scan_id"] is None
+    # Exported photos stay in adjacent filename order inside export/photos/ and book.zip
+    export_photos = os.path.join(os.path.dirname(files.export(book_id, "x")), "photos")
+    assert sorted(os.listdir(export_photos)) == ["001.png", "002.png", "003.png"]
+    with zipfile.ZipFile(files.export(book_id, "book.zip")) as z:
+        assert "photos/001.png" in z.namelist()
+        assert "photos/002.png" in z.namelist()
+        assert "photos/003.png" in z.namelist()
+
+    # Manual re-render on a single page uses the saved merged PNG (does not revert to a single raw scan)
+    with store.session() as s:
+        row = s.get(Page, ps[0].id)
+        row.angle, row.hand, row.rendered = 0.0, True, False
+    r.run(pipeline.Task(book_id, ("detect",), (ps[0].id,)))
+    assert pages_of(book_id)[0].rendered is True
+    assert pages_of(book_id)[0].angle == 0.0
+
+    # Rebuild is rejected cleanly on photos mode
+    r.run(pipeline.Task(book_id, ("rebuild",)))
+    assert "not set in type" in (book(book_id).error or "")

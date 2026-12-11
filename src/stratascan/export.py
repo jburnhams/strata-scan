@@ -387,6 +387,9 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
     out_dir = os.path.dirname(files.export(book_id, "x"))
     shutil.rmtree(os.path.join(out_dir, "figures"), ignore_errors=True)
     os.makedirs(os.path.join(out_dir, "figures"))
+    shutil.rmtree(os.path.join(out_dir, "photos"), ignore_errors=True)
+    if book.mode == "photos":
+        os.makedirs(os.path.join(out_dir, "photos"))
     head = f"# {book.title}\n\n" + (f"{book.author}\n\n" if book.author else "")
     md, txt = [head], [f"{book.title}\n"]
     pdf = PdfWriter()
@@ -395,6 +398,10 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
     any_rebuilt = any(os.path.isfile(files.rebuilt_pdf(book_id, p.id)) for p in pages)
     rebuilt = PdfWriter() if any_rebuilt else None
     for i, p in enumerate(pages, 1):
+        if book.mode == "photos":
+            src_photo = files.page_png(book_id, p.id)
+            if os.path.isfile(src_photo):
+                shutil.copyfile(src_photo, os.path.join(out_dir, "photos", f"{p.position:03d}.png"))
         pf = figs.get(p.id, [])
         for k, f in enumerate(pf, 1):
             src = files.figure_png(book_id, f.id)
@@ -431,6 +438,10 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
                 z.write(paths[n], n)
         for name in sorted(os.listdir(os.path.join(out_dir, "figures"))):
             z.write(os.path.join(out_dir, "figures", name), f"figures/{name}")
+        photos_dir = os.path.join(out_dir, "photos")
+        if os.path.isdir(photos_dir):
+            for name in sorted(os.listdir(photos_dir)):
+                z.write(os.path.join(photos_dir, name), f"photos/{name}")
     tick(total, total)
     return paths
 

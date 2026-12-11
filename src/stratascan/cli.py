@@ -154,8 +154,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     a.add_argument(
         "--mode",
         default="printed",
-        choices=("printed", "handwritten"),
-        help="printed (Tesseract + correction) or handwritten (vision-language transcription of handwriting & forms)",
+        choices=("printed", "handwritten", "photos"),
+        help="printed (Tesseract + correction), handwritten (VLM transcription), or photos (crop, pair rotated passes, merge raw scans)",
     )
     a.add_argument("--no-read", action="store_true", help="stop after finding the pages (no OCR, no files)")
     a.set_defaults(fn=cmd_add)

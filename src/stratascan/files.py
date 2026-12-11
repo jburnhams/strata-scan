@@ -42,6 +42,11 @@ def page_png(book_id: int, page_id: int) -> str:
     return path(book_id, "pages", f"{page_id}.png")
 
 
+def merged_png(book_id: int, page_id: int) -> str:
+    """Unrotated merged raw scan for a `mode='photos'` page, kept so manual rotation/crop edits never revert to a single raw scan."""
+    return path(book_id, "merged", f"{page_id}.png")
+
+
 def ocr_pdf(book_id: int, page_id: int) -> str:
     return path(book_id, "ocr", f"{page_id}.pdf")
 

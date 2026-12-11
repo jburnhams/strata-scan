@@ -111,6 +111,7 @@ def test_parse_vlm_orient(reply, expected):
 
 
 def test_vlm_orient_params_and_call():
+    assert "temperature" not in orient.vlm_orient_params("/a.jpg", "small")
     assert "temperature" not in orient.vlm_orient_params("/a.jpg", "claude-haiku-5-5-api")
     assert orient.vlm_orient_params("/a.jpg", "qwen3.5-9b-vl")["temperature"] == 0.0
 
@@ -123,6 +124,9 @@ def test_vlm_orient_params_and_call():
     assert orient.vlm_orient("/a.jpg", fake_run, "claude-haiku-5-5-api") == 180
     assert seen[0][0] == "vision-language"
     assert seen[0][1]["image"] == "/a.jpg"
+
+    assert orient.vlm_orient("/b.jpg", fake_run, "claude-haiku-5-5-api", prompt=orient.PHOTO_VLM_PROMPT) == 180
+    assert seen[1][1]["prompt"] == orient.PHOTO_VLM_PROMPT
 
     def fail_run(role, params, model):
         raise layout.CallError("down")

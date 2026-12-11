@@ -64,7 +64,7 @@ from stratascan.db.models import Book, Figure, Page, Scan
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 LANDING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "landing.html")
 KINDS = ("text", "picture", "blank", "cover", "skip")
-MODES = ("printed", "handwritten")
+MODES = ("printed", "handwritten", "photos")
 
 
 class BookIn(BaseModel):
