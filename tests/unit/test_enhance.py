@@ -1,0 +1,218 @@
+"""Unit tests for period-faithful scanned photo enhancement (`stratascan.enhance`, `stage_enhance`, and export)."""
+
+from __future__ import annotations
+
+import os
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+
+from stratascan import enhance, files, pipeline, settings, store
+from stratascan.db.models import Book, Page, Scan
+
+
+def _write_photo(path: Path, rgb: tuple[int, int, int] = (120, 100, 80)) -> None:
+    rng = np.random.default_rng(42)
+    img = np.full((96, 128, 3), rgb[::-1], dtype=np.uint8)
+    # Add structure + grain so tone and frequency-blend paths exercise non-trivial gradients
+    img[16:48, 24:64] = (20, 22, 25)
+    img[48:80, 64:104] = (230, 225, 220)
+    noise = rng.integers(-6, 7, size=img.shape, dtype=np.int16)
+    img = np.clip(img.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+    cv2.imwrite(str(path), img)
+
+
+def test_parse_json_handles_fences_and_rejects_non_object() -> None:
+    assert enhance._parse_json('{"side": "front"}') == {"side": "front"}
+    assert enhance._parse_json('```json\n{"side": "front"}\n```') == {"side": "front"}
+    with pytest.raises(ValueError, match="expected JSON object"):
+        enhance._parse_json("[1, 2, 3]")
+
+
+def test_models_wrappers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[tuple[str, dict[str, Any], str | None]] = []
+    gen_img = tmp_path / "gen.png"
+    _write_photo(gen_img)
+
+    def fake_run(role: str, params: dict[str, Any], *, model: str | None = None, app: str = "") -> dict[str, Any]:
+        calls.append((role, params, model))
+        if role == "vision-language":
+            return {
+                "text": '{"side": "front", "era": "1980s", "medium": "colour_print", "lighting": "daylight_sun", "setting": "outdoor", "issues": []}'
+            }
+        if role == "colour-estimate":
+            return {"gains": [1.05, 1.0, 0.92]}
+        if role == "image-generate":
+            return {"path": str(gen_img)}
+        raise AssertionError(role)
+
+    monkeypatch.setattr(enhance.sm, "run", fake_run)
+    # Model group omits temperature; local model includes temperature=0.0
+    ctx = enhance.models_classify(str(gen_img), "small")
+    assert ctx["side"] == "front"
+    assert "temperature" not in calls[-1][1]
+
+    enhance.models_classify(str(gen_img), "qwen3.5-9b-vl")
+    assert calls[-1][1]["temperature"] == 0.0
+
+    assert enhance.models_colour(str(gen_img)) == (1.05, 1.0, 0.92)
+
+    out_ai = tmp_path / "copied_ai.png"
+    assert enhance.models_detail(str(gen_img), "flux3-klein", str(out_ai)) == str(out_ai)
+    assert out_ai.is_file()
+    # Same-path return skips copy
+    assert enhance.models_detail(str(gen_img), "flux3-klein", str(gen_img)) == str(gen_img)
+
+    # Corrupt generated file raises RuntimeError
+    bad_img = tmp_path / "corrupt.png"
+    bad_img.write_bytes(b"not-a-png")
+    monkeypatch.setattr(enhance.sm, "run", lambda *a, **kw: {"path": str(bad_img)})
+    with pytest.raises(RuntimeError, match="cannot read generated image"):
+        enhance.models_detail(str(gen_img), "flux3-klein", str(out_ai))
+
+    # Neutral/invalid colour-estimate returns None
+    monkeypatch.setattr(enhance.sm, "run", lambda *a, **kw: {"gains": [0.0, 1.0, 1.0]})
+    assert enhance.models_colour(str(gen_img)) is None
+    monkeypatch.setattr(enhance.sm, "run", lambda *a, **kw: {})
+    assert enhance.models_colour(str(gen_img)) is None
+
+    # Missing file from image-generate raises RuntimeError
+    monkeypatch.setattr(enhance.sm, "run", lambda *a, **kw: {"path": str(tmp_path / "missing.png")})
+    with pytest.raises(RuntimeError, match="no file"):
+        enhance.models_detail(str(gen_img), "flux3-klein", str(out_ai))
+
+
+def test_enhance_photo_front_back_and_detail(tmp_path: Path) -> None:
+    src = tmp_path / "front.png"
+    out = tmp_path / "enhanced.png"
+    _write_photo(src)
+
+    # Back of photograph is skipped without writing output
+    info_back = enhance.enhance_photo(
+        str(src),
+        str(out),
+        context_model="small",
+        classify=lambda p, m: {"side": "back", "medium": "handwritten_back"},
+        colour=lambda p: None,
+    )
+    assert info_back["skipped"] is True
+    assert not out.exists()
+
+    # Front with classical tone + optional AI detail frequency-blend
+    def fake_detail(in_path: str, model: str, out_path: str) -> str:
+        img = cv2.imread(in_path, cv2.IMREAD_COLOR)
+        assert img is not None
+        cv2.imwrite(out_path, cv2.GaussianBlur(img, (3, 3), 0.8))
+        return out_path
+
+    info_front = enhance.enhance_photo(
+        str(src),
+        str(out),
+        context_model="small",
+        detail_model="flux3-klein",
+        classify=lambda p, m: {
+            "side": "front",
+            "era": "1980s",
+            "medium": "colour_print",
+            "lighting": "daylight_sun",
+            "issues": ["yellow_cast"],
+        },
+        colour=lambda p: (1.06, 1.0, 0.94),
+        detail=fake_detail,
+    )
+    assert info_front["skipped"] is False
+    assert info_front["detail_model"] == "flux3-klein"
+    assert info_front["wb_gains"] == [1.06, 1.0, 0.94]
+    assert out.is_file()
+
+    # Unreadable source raises
+    with pytest.raises(RuntimeError, match="cannot read photo"):
+        enhance.enhance_photo(str(tmp_path / "nope.png"), str(out), context_model=None, use_colour_estimate=False)
+
+
+def test_stage_enhance_and_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings.save({"data_dir": str(tmp_path / "data"), "enhance_context": "small", "enhance_detail": "off"})
+    assert settings.enhance_context_model() == "small"
+    assert settings.enhance_detail_model() is None
+
+    with store.session() as s:
+        book = Book(title="Photos", source=str(tmp_path), mode="photos")
+        s.add(book)
+        s.flush()
+        scan = Scan(book_id=book.id, position=1, file="scans/0001.png", width=128, height=96, dpi=600)
+        s.add(scan)
+        s.flush()
+        p_front = Page(
+            book_id=book.id,
+            scan_id=scan.id,
+            position=1,
+            side="single",
+            kind="picture",
+            crop_w=128,
+            crop_h=96,
+            rendered=True,
+        )
+        p_back = Page(
+            book_id=book.id,
+            scan_id=scan.id,
+            position=2,
+            side="single",
+            kind="picture",
+            crop_w=128,
+            crop_h=96,
+            rendered=True,
+        )
+        s.add_all([p_front, p_back])
+        s.flush()
+        book_id, front_id, back_id = book.id, p_front.id, p_back.id
+
+    _write_photo(Path(files.page_png(book_id, front_id)))
+    _write_photo(Path(files.page_png(book_id, back_id)), rgb=(235, 230, 220))
+
+    def fake_enhance(src: str, out: str, **kw: Any) -> dict[str, Any]:
+        is_back = src.endswith(f"{back_id}.png")
+        return enhance.enhance_photo(
+            src,
+            out,
+            context_model="small",
+            use_colour_estimate=False,
+            classify=lambda p, m: {
+                "side": "back" if is_back else "front",
+                "medium": "handwritten_back" if is_back else "colour_print",
+            },
+        )
+
+    runner = pipeline.Runner(enhance_photo=fake_enhance)
+    runner.run(pipeline.Task(book_id, ("enhance", "export")))
+
+    assert os.path.isfile(files.enhanced_png(book_id, front_id))
+    assert not os.path.isfile(files.enhanced_png(book_id, back_id))
+
+    out_dir = os.path.dirname(files.export(book_id, "x"))
+    assert os.path.isfile(os.path.join(out_dir, "photos", "001.png"))
+    assert os.path.isfile(os.path.join(out_dir, "photos", "002.png"))
+    # Enhanced export keeps front + untouched back adjacent
+    assert os.path.isfile(os.path.join(out_dir, "enhanced", "001.png"))
+    assert os.path.isfile(os.path.join(out_dir, "enhanced", "002.png"))
+    with zipfile.ZipFile(files.export(book_id, "book.zip")) as z:
+        names = set(z.namelist())
+        assert {"photos/001.png", "photos/002.png", "enhanced/001.png", "enhanced/002.png"} <= names
+
+    assert pipeline.resume_from("enhance") == ("enhance", "export")
+
+    # Reject non-photo books
+    with store.session() as s:
+        printed = Book(title="Printed", source=str(tmp_path), mode="printed")
+        s.add(printed)
+        s.flush()
+        printed_id = printed.id
+    runner.run(pipeline.Task(printed_id, ("enhance",)))
+    with store.session() as s:
+        b = s.get(Book, printed_id)
+        assert b is not None
+        assert b.error is not None
+        assert "mode='photos'" in b.error

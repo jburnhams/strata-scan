@@ -49,6 +49,7 @@ from strata_python.clients import models as sm
 
 from stratascan import (
     ahead,
+    enhance,
     export,
     figures,
     files,
@@ -77,8 +78,9 @@ ALL_STAGES = (
     "read",
     "rebuild",
     "pictures",
+    "enhance",
     "export",
-)  # with the ones only done when asked (rebuild: minutes and cents a page; pictures: a model call a picture)
+)  # with the ones only done when asked (rebuild: minutes and cents a page; pictures: a model call a picture; enhance: period-faithful photo enhance)
 # (page png, pdf to write, languages, the scan's dpi) -> the ocr role's answer. The dpi matters twice: Tesseract sizes type by it, and the
 # PDF page it writes is the picture's pixels at that dpi (without it a 500 dpi page came out as a 1 m tall PDF page).
 OcrFn = Callable[[str, str, str, int], dict[str, Any]]
@@ -194,12 +196,14 @@ class Runner:
         reread: RereadFn | None = models_reread,
         run_model: layout.RunFn | None = layout.models_run,
         osd: orient.OsdFn | None = orient.tesseract_osd,
+        enhance_photo: Callable[..., dict[str, Any]] = enhance.enhance_photo,
     ) -> None:
         self.ocr = ocr
         self.correct: CorrectFn | None = correct
         self.reread = reread
         self.run_model: layout.RunFn | None = run_model  # None: no layout (tests)
         self.osd: orient.OsdFn | None = osd
+        self.enhance_photo = enhance_photo
         self._q: deque[Task] = deque()
         self._cv = threading.Condition()
         self._busy = False
@@ -1658,6 +1662,47 @@ class Runner:
                 book_id, error=f"{len(errors)} of {len(need) + len(line)} pictures could not be done: {errors[0]}"
             )
 
+    def stage_enhance(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
+        """Period-faithful photo enhancement for `mode="photos"` books: classifies each photo via `photo-context-v1` (skipping backs),
+        applies black-pinned tone + partial WB + optional frequency-separated AI detail blend, writing `enhanced/<id>.png` while keeping
+        the raw merged scan untouched in `pages/<id>.png`."""
+        with store.session() as s:
+            book = s.get(Book, book_id)
+            if book is None:
+                return
+            if book.mode != "photos":
+                raise StageError("enhance only applies to scanned photo collections (mode='photos')")
+            q = select(Page).where(Page.book_id == book_id, Page.kind != "skip").order_by(Page.position)
+            if pages is not None:
+                q = q.where(Page.id.in_(pages))
+            todo = list(s.scalars(q))
+        ctx_model = settings.enhance_context_model()
+        det_model = settings.enhance_detail_model()
+
+        def one(page: Page) -> None:
+            src = files.page_png(book_id, page.id)
+            if not os.path.isfile(src):
+                return
+            out = files.enhanced_png(book_id, page.id)
+            info = self.enhance_photo(
+                src,
+                out,
+                context_model=ctx_model,
+                detail_model=det_model,
+            )
+            if info.get("skipped"):
+                files.remove(out)
+            with store.session() as s:
+                row = s.get(Page, page.id)
+                if row is not None:
+                    meta = dict(row.ocr or {})
+                    meta["enhance"] = info
+                    row.ocr = meta
+
+        errors = self._each(book_id, todo, one, at_once=1 if det_model else None)
+        if errors:
+            self._progress(book_id, error=f"{len(errors)} photo(s) failed to enhance: {errors[0]}")
+
     def stage_export(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
         export.write_all(book_id, lambda d, t: self._progress(book_id, done=d, total=t))
 
@@ -1705,6 +1750,8 @@ def resume_from(stage: str) -> tuple[str, ...]:
         return ("rebuild", "export")
     if stage == "pictures":  # what was answered is kept beside each picture, so the stage picks up where it stopped
         return ("pictures",)
+    if stage == "enhance":
+        return ("enhance", "export")
     return STAGES[STAGES.index(stage) :] if stage in STAGES else ("detect", "read")
 
 

@@ -47,6 +47,11 @@ def merged_png(book_id: int, page_id: int) -> str:
     return path(book_id, "merged", f"{page_id}.png")
 
 
+def enhanced_png(book_id: int, page_id: int) -> str:
+    """Period-faithful enhanced photograph for a `mode='photos'` page (`pipeline.stage_enhance`); raw merged scan stays in `pages/<id>.png`."""
+    return path(book_id, "enhanced", f"{page_id}.png")
+
+
 def ocr_pdf(book_id: int, page_id: int) -> str:
     return path(book_id, "ocr", f"{page_id}.pdf")
 

@@ -4,6 +4,13 @@ Newest first, grouped by day. One entry per change, in the same commit or PR as 
 
 ## 2026-12-11
 
+**Period-faithful photo enhancement stage (`enhance`) for `mode="photos"`**
+Added an optional `enhance` stage for scanned photograph collections that improves dynamic range (deeper true blacks, open shadow detail, recovered highlights) while preserving the authentic period look and real scanned film grain, delegating all tonal/look/frequency-blend math to `strata_python.tone`.
+- `src/stratascan/enhance.py`: **new** — classifies each photo with `strata-models` `vision-language` (`preset="photo-context-v1"`, default `small` model group), skips photograph backs untouched, optionally queries `colour-estimate` for gentle partial white balance, applies `strata_python.tone.plan_photo_enhance` + `apply_tone` (black-pinned shadow lift + highlight recovery + gentle clarity + skin-protected vibrance + subtle period OKLab look), and optionally blends mid-frequency detail from an `image-generate` model (`flux3-klein`, etc.) via `strata_python.tone.frequency_blend_detail` while retaining ~90% of authentic film grain.
+- `src/stratascan/files.py`, `src/stratascan/settings.py`: **new** `enhanced_png(book_id, page_id)` (`books/<book>/enhanced/<page>.png`), keeping raw merged scans untouched in `pages/<id>.png`; **new** settings `enhance_context` (default `small`, `STRATASCAN_ENHANCE_CONTEXT`) and `enhance_detail` (default `off`, `STRATASCAN_ENHANCE_DETAIL`).
+- `src/stratascan/pipeline.py`, `src/stratascan/export.py`: add `"enhance"` to `ALL_STAGES`, `Runner.stage_enhance`, and `export/enhanced/{position:03d}.png` (including untouched backs so fronts/backs stay paired, plus `enhanced/` in `book.zip`).
+- `tests/unit/test_enhance.py` (**new**).
+
 **Scanned photos mode (`--mode photos`): crop, pair rotated passes, merge streaks/dust, and preserve front/back adjacency**
 Added a `photos` mode for batches of scanned photographs (including duplex fronts and backs scanned twice rotated 90° to defeat stuck scanner sensor pixels and dust/hairs). Common streak-detection, photo-cropping, rotated-pass pairing, and artifact-masked merging logic lives in `strata-python`'s `strata_python.scan` module (`strata-python[vision]`).
 - `src/stratascan/geometry.py`: delegate `find_streaks` and `remove_streaks` to `strata_python.scan` (removing duplicated streak-detection code) and use lossless `cv2.rotate` for exact right-angle rotations (0°/90°/180°/270°).

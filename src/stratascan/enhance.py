@@ -1,0 +1,148 @@
+"""Period-faithful enhancement for scanned photographs (`mode="photos"`).
+
+Middle-ground pipeline between `strata-stills` (learned look) and `strata-reels` (neutralise + LUT):
+1. Classify the scan with `strata-models` `vision-language` (`system_preset="photo-context-v1"`, default model group `"small"`)
+   to identify `side` (`front` / `back`), `era`, `medium`, `lighting`, `setting`, and `issues`. Photo backs are skipped untouched.
+2. Optionally query `strata-models` `colour-estimate` for illuminant RGB gains, passed into `strata_python.tone.plan_photo_enhance`
+   so aging cast fades without stripping warm indoor/tungsten ambience.
+3. Apply black-pinned tonal enhancement (`strata_python.tone.apply_tone`): deeper true blacks, open shadow detail, recovered
+   highlights, gentle clarity, skin-protected vibrance, and a subtle period-appropriate OKLab look.
+4. Optionally run an image-generation model (`image-generate`, e.g. `flux3-klein` or `qwen-image-2.1-turbo`) and frequency-blend
+   (`strata_python.tone.frequency_blend_detail`, which DIS-aligns automatically) so low-frequency colour/tone and ~90% of real
+   film grain stay strictly from the scanned print while mid-frequency detail is nudged sharper.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from collections.abc import Callable, Mapping
+from dataclasses import asdict
+from typing import Any, cast
+
+import cv2
+import numpy as np
+from strata_python import tone
+from strata_python.clients import models as sm
+
+APP = "strata-scan"
+MODEL_GROUPS = frozenset({"small", "medium", "large"})
+DETAIL_PROMPT = (
+    "Subtle photographic detail restoration of this exact scanned photograph. "
+    "Keep exact composition, faces, expressions, clothing, framing, period colour palette, and authentic film texture. "
+    "Gently sharpen soft edges and fine detail without smoothing or adding artifacts."
+)
+
+ClassifyFn = Callable[[str, str], dict[str, Any]]
+ColourFn = Callable[[str], tuple[float, float, float] | None]
+DetailFn = Callable[[str, str, str], str]
+
+
+def _parse_json(raw: str) -> dict[str, Any]:
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("expected JSON object from photo-context-v1")
+    return cast("dict[str, Any]", data)
+
+
+def models_classify(path: str, model: str) -> dict[str, Any]:
+    """Classify a scanned photo's side, era, medium, lighting, setting and issues via `strata-models`."""
+    params: dict[str, Any] = {
+        "image": path,
+        "preset": "photo-context-v1",
+        "max_tokens": 2048,
+    }
+    if model not in MODEL_GROUPS and not model.endswith("-api"):
+        params["temperature"] = 0.0
+    result = sm.run("vision-language", params, model=model, app=APP)
+    return _parse_json(str(result.get("text") or ""))
+
+
+def models_colour(path: str) -> tuple[float, float, float] | None:
+    """Estimate illuminant RGB gains via `strata-models` `colour-estimate`, or None if neutral/missing."""
+    result = sm.run("colour-estimate", {"image": path}, app=APP)
+    gains = result.get("gains") or result.get("rgb")
+    if isinstance(gains, (list, tuple)):
+        vals = cast("list[Any] | tuple[Any, ...]", gains)
+        if len(vals) == 3:
+            r, g, b = (float(vals[0]), float(vals[1]), float(vals[2]))
+            if r > 0 and g > 0 and b > 0:
+                return (r, g, b)
+    return None
+
+
+def models_detail(path: str, model: str, out_path: str) -> str:
+    """Run `strata-models` `image-generate` conditioned on `path` and return the generated image path."""
+    result = sm.run(
+        "image-generate",
+        {"prompt": DETAIL_PROMPT, "ref_images": [path]},
+        model=model,
+        app=APP,
+    )
+    gen_path = str(result.get("path") or result.get("image") or "")
+    if not gen_path or not os.path.isfile(gen_path):
+        raise RuntimeError(f"image-generate returned no file for {model}")
+    if os.path.abspath(gen_path) != os.path.abspath(out_path):
+        img = cv2.imread(gen_path, cv2.IMREAD_COLOR)
+        if img is None:
+            raise RuntimeError(f"cannot read generated image {gen_path}")
+        cv2.imwrite(out_path, img)
+    return out_path
+
+
+def enhance_photo(
+    src_path: str,
+    out_path: str,
+    *,
+    context_model: str | None = "small",
+    use_colour_estimate: bool = True,
+    detail_model: str | None = None,
+    mid_alpha: float = 0.35,
+    grain_keep: float = 0.90,
+    classify: ClassifyFn = models_classify,
+    colour: ColourFn = models_colour,
+    detail: DetailFn = models_detail,
+) -> dict[str, Any]:
+    """Enhance one merged scanned photograph from `src_path` to `out_path`, skipping photo backs."""
+    bgr = cast("np.ndarray[Any, np.dtype[np.uint8]] | None", cv2.imread(src_path, cv2.IMREAD_COLOR))
+    if bgr is None:
+        raise RuntimeError(f"cannot read photo {src_path}")
+
+    context: Mapping[str, Any] = classify(src_path, context_model) if context_model is not None else {}
+    wb_gains = colour(src_path) if use_colour_estimate else None
+    plan = tone.plan_photo_enhance(context, wb_gain_rgb=wb_gains or (1.0, 1.0, 1.0))
+    if plan.skip:
+        return {"skipped": True, "reason": plan.reason, "context": dict(context)}
+
+    enhanced = tone.apply_tone(bgr, plan.tone)
+    used_detail = False
+    if detail_model is not None:
+        with tempfile.TemporaryDirectory(prefix="stratascan-enhance-") as td:
+            in_tmp = os.path.join(td, "tone.png")
+            ai_tmp = os.path.join(td, "ai.png")
+            cv2.imwrite(in_tmp, enhanced)
+            ai_path = detail(in_tmp, detail_model, ai_tmp)
+            ai_bgr = cast("np.ndarray[Any, np.dtype[np.uint8]] | None", cv2.imread(ai_path, cv2.IMREAD_COLOR))
+            if ai_bgr is not None:
+                enhanced = tone.frequency_blend_detail(enhanced, ai_bgr, mid_alpha=mid_alpha, grain_keep=grain_keep)
+                used_detail = True
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    cv2.imwrite(out_path, enhanced)
+    return {
+        "skipped": False,
+        "reason": plan.reason,
+        "context": dict(context),
+        "tone": asdict(plan.tone),
+        "wb_gains": list(wb_gains) if wb_gains is not None else None,
+        "detail_model": detail_model if used_detail else None,
+    }
