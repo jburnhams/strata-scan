@@ -199,3 +199,31 @@ def test_a_link_into_a_data_folder_chosen_after_start_is_served(api, tmp_path, m
     r = api.get(server_app.file_link(str(pic)))
     assert r.status_code == 200
     assert Image.open(io.BytesIO(r.content)).width == 20
+
+
+def test_book_mode_api(api, tmp_path):
+    from books import book_pdf
+
+    src = book_pdf(str(tmp_path / "notes.pdf"))
+    # Invalid mode rejected on POST
+    bad = api.post("/api/books", json={"source": src, "mode": "unknown"})
+    assert bad.status_code == 422
+
+    r = api.post("/api/books", json={"source": src, "title": "Forms", "mode": "handwritten"})
+    assert r.status_code == 201
+    book_id = r.json()["id"]
+    assert r.json()["mode"] == "handwritten"
+
+    patched = api.patch(f"/api/books/{book_id}", json={"mode": "printed"})
+    assert patched.status_code == 200
+    assert patched.json()["mode"] == "printed"
+
+    assert api.patch(f"/api/books/{book_id}", json={"mode": "bad"}).status_code == 422
+
+    with open(src, "rb") as f:
+        bad_up = api.post(
+            "/api/books/upload",
+            files={"file": ("notes.pdf", f, "application/pdf")},
+            data={"mode": "invalid"},
+        )
+    assert bad_up.status_code == 422

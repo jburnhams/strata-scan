@@ -3,6 +3,7 @@
 import pytest
 
 from stratascan import export
+from stratascan.db.models import Page
 
 
 def line(text, x, y, w, block=1, h=30):
@@ -186,3 +187,85 @@ def test_add_scan_page_normalizes_cached_ocr_pdf_to_effective_dpi():
     box = writer.pages[0].mediabox
     assert float(box.width) == pytest.approx(1000 * 72.0 / 200, abs=1.0)
     assert float(box.height) == pytest.approx(1400 * 72.0 / 200, abs=1.0)
+
+
+def test_handwritten_page_markdown_kept_verbatim():
+    """Handwritten/mixed pages keep their Markdown (checkboxes, headings, lists) verbatim without running-head stripping."""
+    text = "# PATIENT QUESTIONNAIRE 1\n\n- [x] Female\n- [ ] Male\n\nVery good doctor."
+    p = Page(
+        book_id=1,
+        scan_id=1,
+        position=1,
+        ocr={"mode": "handwritten", "model": "claude-sonnet-5-5-api", "lines": []},
+        text=text,
+    )
+    md = export.page_markdown(p, [])
+    assert md == f"<!-- page 1 -->\n\n{text}"
+
+
+def test_add_gray4_page_writes_4bit_devicegray_pdf(tmp_path):
+    """Handwritten pages export as lossless 4-bit /DeviceGray FlateDecode PDF pages (both even and odd widths)."""
+    import numpy as np
+    import pypdfium2 as pdfium
+    from pypdf import PdfReader, PdfWriter
+
+    from stratascan import handwriting
+
+    for w in (120, 121):  # even and odd width (row nibble padding)
+        arr = np.full((160, w), 255, dtype=np.uint8)
+        arr[20:60, 10:110] = 170
+        arr[80:100, 10:110] = 0
+        png = str(tmp_path / f"p_{w}.png")
+        handwriting.save_gray4_png(png, arr)
+
+        writer = PdfWriter()
+        export.add_gray4_page(writer, png, dpi=200)
+        out = str(tmp_path / f"p_{w}.pdf")
+        with open(out, "wb") as f:
+            writer.write(f)
+
+        reader = PdfReader(out)
+        pg = reader.pages[0]
+        assert float(pg.mediabox.width) == pytest.approx(w * 72.0 / 200.0, abs=0.5)
+        xobj = pg["/Resources"]["/XObject"]["/Im0"].get_object()
+        assert xobj["/ColorSpace"] == "/DeviceGray"
+        assert int(xobj["/BitsPerComponent"]) == 4
+
+        doc = pdfium.PdfDocument(out)
+        rendered = np.asarray(doc[0].render(scale=1.0).to_pil().convert("L"))
+        assert rendered.min() < 20
+        assert rendered.max() > 240
+
+
+def test_add_mono1_page_writes_searchable_1bit_pdf(tmp_path):
+    """Handwritten pages export as lossless 1-bit /DeviceGray PDF pages with an invisible searchable text layer (3 Tr)."""
+    import numpy as np
+    import pypdfium2 as pdfium
+    from pypdf import PdfReader, PdfWriter
+
+    from stratascan import handwriting
+
+    arr = np.full((200, 150), 255, dtype=np.uint8)
+    arr[40:60, 20:130] = 0
+    png = str(tmp_path / "mono.png")
+    handwriting.save_mono1_png(png, arr)
+
+    writer = PdfWriter()
+    export.add_mono1_page(writer, png, dpi=200, text="Questionnaire (2093 5703)\n☑ Yes — Very good\\note")
+    out = str(tmp_path / "mono.pdf")
+    with open(out, "wb") as f:
+        writer.write(f)
+
+    reader = PdfReader(out)
+    pg = reader.pages[0]
+    xobj = pg["/Resources"]["/XObject"]["/Im0"].get_object()
+    assert xobj["/ColorSpace"] == "/DeviceGray"
+    assert int(xobj["/BitsPerComponent"]) == 1
+    extracted = pg.extract_text()
+    assert "2093 5703" in extracted
+    assert "[x] Yes - Very good\\note" in extracted
+
+    doc = pdfium.PdfDocument(out)
+    rendered = np.asarray(doc[0].render(scale=1.0).to_pil().convert("L"))
+    assert rendered.min() < 20
+    assert rendered.max() > 240

@@ -919,3 +919,124 @@ def test_a_dark_page_that_is_all_its_scan_is_kept_whole_not_cut_to_a_patch(make_
     (drawn,) = [j["params"] for j in fake_models.jobs if j["role"] == "page-build" and "out" in j["params"]]
     assert drawn["image"] == files.page_png(b, page.id)  # the page as it is
     assert drawn["groups"]["figures"][0]["box"] == [0.0, 0.0, 1000.0, 1000.0]
+
+
+def test_detect_rotates_upside_down_and_falls_back_to_vlm(tmp_path):
+    """stage_detect applies OSD right-angle turns (including reversing an upside-down spread) and falls back to VLM when OSD is unsure."""
+    import cv2
+    import numpy as np
+    from books import tesseract_ocr
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    # Two single pages and one wide spread with a dark gutter.
+    cv2.imwrite(str(scans_dir / "01.png"), np.full((600, 400, 3), 245, np.uint8))
+    cv2.imwrite(str(scans_dir / "02.png"), np.full((600, 400, 3), 245, np.uint8))
+    spread = np.full((600, 900, 3), 245, np.uint8)
+    spread[:, 435:465] = 120
+    cv2.imwrite(str(scans_dir / "03.png"), spread)
+
+    with store.session() as s:
+        b = Book(title="Rotated", source=str(scans_dir), mode="handwritten")
+        s.add(b)
+        s.flush()
+        book_id = b.id
+
+    def fake_osd(path: str, _dpi: int | None):
+        if path.endswith("0001.png"):
+            return (180, 11.2)
+        if path.endswith("0002.png"):
+            return None  # unsure -> VLM fallback
+        return (180, 10.5)  # upside-down spread
+
+    asked: list[str] = []
+
+    def fake_vlm(role: str, params: dict, _model: str | None):
+        assert role == "vision-language"
+        asked.append(params["image"])
+        return {"text": "90"}  # 90° CW -> -90° CCW
+
+    r = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=fake_vlm, osd=fake_osd)
+    r.run(pipeline.Task(book_id, ("import", "detect")))
+    assert book(book_id).error is None
+    assert len(asked) == 1
+    ps = pages_of(book_id)
+    assert len(ps) == 4
+    assert ps[0].angle == pytest.approx(180.0, abs=0.5)
+    assert ps[1].angle == pytest.approx(-90.0, abs=0.5)
+    assert [ps[2].side, ps[3].side] == ["left", "right"]
+    assert ps[2].angle == pytest.approx(180.0, abs=0.5)
+    assert ps[3].angle == pytest.approx(180.0, abs=0.5)
+
+
+def test_handwritten_mode_reads_with_vlm_and_exports_markdown(tmp_path, monkeypatch):
+    """A book with mode='handwritten' transcribes pages via vision-language, marks empty pages blank, preserves hand edits and exports Markdown."""
+    import cv2
+    import numpy as np
+    from books import tesseract_ocr
+
+    scans_dir = tmp_path / "forms"
+    scans_dir.mkdir()
+    cv2.imwrite(str(scans_dir / "01.png"), np.full((600, 400, 3), 245, np.uint8))
+    cv2.imwrite(str(scans_dir / "02.png"), np.full((600, 400, 3), 245, np.uint8))
+
+    with store.session() as s:
+        b = Book(title="Clinic Forms", source=str(scans_dir), mode="handwritten")
+        s.add(b)
+        s.flush()
+        book_id = b.id
+
+    def fake_vlm(role: str, params: dict, model: str | None):
+        assert role == "vision-language"
+        assert model == "claude-sonnet-5-5-api"
+        # Key by page filename (not call order) because _each runs pages concurrently across workers.
+        if params["image"].endswith("1.png"):
+            return {"text": "# Questionnaire\n\n- [x] Yes\n- [ ] No\n\nVery good doctor."}
+        return {"text": ""}
+
+    r = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=fake_vlm, osd=lambda *_: (0, 10.0))
+    r.run(pipeline.Task(book_id, pipeline.STAGES))
+    assert book(book_id).error is None
+    ps = pages_of(book_id)
+    assert [p.kind for p in ps] == ["text", "blank"]
+    assert ps[0].ocr is not None
+    assert ps[0].ocr["mode"] == "handwritten"
+    assert ps[0].ocr_model == "claude-sonnet-5-5-api"
+    assert "- [x] Yes" in (ps[0].text or "")
+    # No figures are cut on handwritten pages.
+    with store.session() as s:
+        assert list(s.scalars(select(Figure).where(Figure.page_id == ps[0].id))) == []
+    with open(files.export(book_id, "book.md"), encoding="utf8") as f:
+        md = f.read()
+    assert "- [x] Yes" in md
+    assert "Very good doctor." in md
+
+    # Hand-edited text survives a re-read.
+    with store.session() as s:
+        row = s.get(Page, ps[0].id)
+        row.text, row.text_edited = "Edited by hand", True
+    r2 = pipeline.Runner(
+        ocr=tesseract_ocr,
+        correct=None,
+        reread=None,
+        run_model=lambda *_: {"text": "New VLM text"},
+        osd=lambda *_: (0, 10.0),
+    )
+    r2.run(pipeline.Task(book_id, ("read",), (ps[0].id,)))
+    assert pages_of(book_id)[0].text == "Edited by hand"
+
+    # Error handling: VLM failure records page error, setting off / no run_model fails stage cleanly.
+    def fail_vlm(*_):
+        raise layout.CallError("vlm down")
+
+    r_fail = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=fail_vlm, osd=lambda *_: (0, 10.0))
+    r_fail.run(pipeline.Task(book_id, ("read",), (ps[0].id,)))
+    assert "vlm down" in (book(book_id).error or "")
+
+    r_no_model = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=None, osd=lambda *_: (0, 10.0))
+    r_no_model.run(pipeline.Task(book_id, ("read",)))
+    assert "vision-language" in (book(book_id).error or "")
+
+    monkeypatch.setenv("STRATASCAN_HANDWRITING", "off")
+    r2.run(pipeline.Task(book_id, ("read",)))
+    assert "handwriting reading is off" in (book(book_id).error or "")

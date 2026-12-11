@@ -22,8 +22,10 @@ import zipfile
 from collections.abc import Callable, Iterable
 from typing import Any, cast
 
+import numpy as np
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, IndirectObject, NameObject, NumberObject
 from sqlalchemy import select
 
 from stratascan import files, store
@@ -213,7 +215,11 @@ def block_of(ln: dict[str, Any], blocks: list[dict[str, Any]]) -> tuple[int, int
 def page_markdown(p: Page, figs: list[Figure]) -> str:
     items: list[tuple[int, str]] = []
     text_lines = list((p.text or "").splitlines())
-    if p.text_edited or not p.ocr:
+    if (p.ocr or {}).get("mode") == "handwritten":
+        # handwritten/mixed pages are already transcribed as Markdown (lists, checkboxes, tables): keep verbatim
+        text = (p.text or "").strip()
+        items = [(-1, text)] if text else []
+    elif p.text_edited or not p.ocr:
         # a person's text is kept as they wrote it: blank lines are its paragraphs, and nothing is taken out
         body = [join_lines(chunk.splitlines()) for chunk in re.split(r"\n\s*\n", p.text or "")]
         items = [(-1, b) for b in body if b]
@@ -251,7 +257,120 @@ def load(book_id: int) -> tuple[Book, list[Page], dict[int, list[Figure]], dict[
     return book, pages, figs, dpi
 
 
-def add_scan_page(pdf: PdfWriter, book_id: int, p: Page, dpi: int) -> None:
+def add_gray4_page(pdf: PdfWriter, png: str, dpi: int) -> None:
+    """Embed a 4-bit grayscale page PNG directly as a lossless `/DeviceGray` `/BitsPerComponent 4` FlateDecode PDF page (no JPEG artifacts,
+    ~400-700 kB per 300 dpi A4 page instead of 17 MB uncompressed)."""
+    with Image.open(png) as im:
+        levels = np.asarray(im.convert("L"), dtype=np.uint8) // 17
+    h, w = levels.shape
+    if w % 2:
+        padded = np.zeros((h, w + 1), dtype=np.uint8)
+        padded[:, :w] = levels
+    else:
+        padded = levels
+    packed = ((padded[:, 0::2] << 4) | padded[:, 1::2]).tobytes()
+    w_pt, h_pt = w * 72.0 / max(1, dpi), h * 72.0 / max(1, dpi)
+    page = pdf.add_blank_page(width=w_pt, height=h_pt)
+    img_obj = DecodedStreamObject()
+    img_obj.set_data(packed)
+    img_obj[NameObject("/Type")] = NameObject("/XObject")
+    img_obj[NameObject("/Subtype")] = NameObject("/Image")
+    img_obj[NameObject("/Width")] = NumberObject(w)
+    img_obj[NameObject("/Height")] = NumberObject(h)
+    img_obj[NameObject("/ColorSpace")] = NameObject("/DeviceGray")
+    img_obj[NameObject("/BitsPerComponent")] = NumberObject(4)
+    img_ref = pdf._add_object(img_obj.flate_encode(level=9))  # pyright: ignore[reportPrivateUsage]
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): img_ref})}
+    )
+    content = DecodedStreamObject()
+    content.set_data(f"q {w_pt:.4f} 0 0 {h_pt:.4f} 0 0 cm /Im0 Do Q\n".encode())
+    page[NameObject("/Contents")] = pdf._add_object(content.flate_encode(level=9))  # pyright: ignore[reportPrivateUsage]
+
+
+def _pdf_escape(s: str) -> bytes:
+    """Encode `s` for a PDF WinAnsiEncoding text string literal, normalizing common Unicode punctuation and checkbox glyphs."""
+    s = (
+        s.replace("\u2611", "[x]")
+        .replace("\u2610", "[ ]")
+        .replace("\u2713", "v")
+        .replace("\u2714", "v")
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2014", "-")
+        .replace("\u2013", "-")
+    )
+    raw = s.encode("cp1252", errors="replace")
+    out = bytearray()
+    for b in raw:
+        if b in (ord("\\"), ord("("), ord(")")):
+            out.append(ord("\\"))
+        out.append(b)
+    return bytes(out)
+
+
+def _helvetica_ref(pdf: PdfWriter) -> IndirectObject:
+    """Add a shared built-in Type1 Helvetica font (WinAnsiEncoding, 0 embedded bytes) for invisible searchable text layers."""
+    font_obj = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+        }
+    )
+    return pdf._add_object(font_obj)  # pyright: ignore[reportPrivateUsage]
+
+
+def add_mono1_page(
+    pdf: PdfWriter, png: str, dpi: int, text: str | None = None, font_ref: IndirectObject | None = None
+) -> None:
+    """Embed a 1-bit monochrome page PNG as a lossless `/DeviceGray` `/BitsPerComponent 1` FlateDecode PDF page (~70 kB per 300 dpi A4
+    page), with an optional invisible searchable text layer (`3 Tr`) so the scan stays visible while its text is searchable and copyable."""
+    with Image.open(png) as im:
+        arr = np.asarray(im.convert("L"), dtype=np.uint8)
+    h, w = arr.shape
+    packed = np.packbits(arr > 127, axis=1).tobytes()
+    w_pt, h_pt = w * 72.0 / max(1, dpi), h * 72.0 / max(1, dpi)
+    page = pdf.add_blank_page(width=w_pt, height=h_pt)
+    img_obj = DecodedStreamObject()
+    img_obj.set_data(packed)
+    img_obj[NameObject("/Type")] = NameObject("/XObject")
+    img_obj[NameObject("/Subtype")] = NameObject("/Image")
+    img_obj[NameObject("/Width")] = NumberObject(w)
+    img_obj[NameObject("/Height")] = NumberObject(h)
+    img_obj[NameObject("/ColorSpace")] = NameObject("/DeviceGray")
+    img_obj[NameObject("/BitsPerComponent")] = NumberObject(1)
+    img_ref = pdf._add_object(img_obj.flate_encode(level=9))  # pyright: ignore[reportPrivateUsage]
+    resources = DictionaryObject({NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): img_ref})})
+    stream = bytearray(f"q {w_pt:.4f} 0 0 {h_pt:.4f} 0 0 cm /Im0 Do Q\n".encode())
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    if lines:
+        fref = font_ref if font_ref is not None else _helvetica_ref(pdf)
+        resources[NameObject("/Font")] = DictionaryObject({NameObject("/F1"): fref})
+        leading = max(6.0, min(11.0, (h_pt - 72.0) / len(lines)))
+        stream += f"BT /F1 8 Tf 3 Tr {leading:.2f} TL 36 {h_pt - 36:.2f} Td\n".encode()
+        for idx, ln in enumerate(lines):
+            esc = _pdf_escape(ln)
+            stream += (b"(" if idx == 0 else b"T* (") + esc + b") Tj\n"
+        stream += b"ET\n"
+    page[NameObject("/Resources")] = resources
+    content = DecodedStreamObject()
+    content.set_data(bytes(stream))
+    page[NameObject("/Contents")] = pdf._add_object(content.flate_encode(level=9))  # pyright: ignore[reportPrivateUsage]
+
+
+def add_scan_page(
+    pdf: PdfWriter,
+    book_id: int,
+    p: Page,
+    dpi: int,
+    *,
+    handwritten: bool = False,
+    font_ref: IndirectObject | None = None,
+) -> None:
     """The page as drawn, with its text under it."""
     ocr = files.ocr_pdf(book_id, p.id)
     png = files.page_png(book_id, p.id)
@@ -269,6 +388,9 @@ def add_scan_page(pdf: PdfWriter, book_id: int, p: Page, dpi: int) -> None:
                 if got_w > 0 and got_h > 0 and (abs(got_w - want_w) > 1.0 or abs(got_h - want_h) > 1.0):
                     added.scale_to(want_w, want_h)
     elif os.path.isfile(png):
+        if handwritten:
+            add_mono1_page(pdf, png, dpi, p.text, font_ref)
+            return
         one = files.path(book_id, "export", ".page.pdf")
         with Image.open(png) as im:
             small = smaller(im)
@@ -299,6 +421,8 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
     head = f"# {book.title}\n\n" + (f"{book.author}\n\n" if book.author else "")
     md, txt = [head], [f"{book.title}\n"]
     pdf = PdfWriter()
+    handwritten = book.mode == "handwritten"
+    font_ref = _helvetica_ref(pdf) if handwritten else None
     any_rebuilt = any(os.path.isfile(files.rebuilt_pdf(book_id, p.id)) for p in pages)
     rebuilt = PdfWriter() if any_rebuilt else None
     for i, p in enumerate(pages, 1):
@@ -310,7 +434,7 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
         if p.kind != "blank":
             md.append(page_markdown(p, pf))
             txt.append(f"\n--- page {page_name(p)} ---\n{p.text or ''}")
-        add_scan_page(pdf, book_id, p, dpi.get(p.scan_id, 300))
+        add_scan_page(pdf, book_id, p, dpi.get(p.scan_id, 300), handwritten=handwritten, font_ref=font_ref)
         if rebuilt is not None:
             if stands(book_id, p):
                 for pg in PdfReader(files.rebuilt_pdf(book_id, p.id)).pages:

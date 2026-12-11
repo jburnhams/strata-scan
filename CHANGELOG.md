@@ -2,6 +2,20 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-12-10
+
+**Right-angle orientation detection and handwritten/mixed document mode (branch `handwritten-documents`)**
+Jonathan asked to add support for handwritten documents (including scanned filled-in paper forms) and automatic orientation detection and rotation. Previously `geometry.py` only corrected fine skew (±45° paper outline + ±3° text lines) and could not detect 90°/180°/270° rotated scans, and `stage_read` always ran Tesseract OCR + book figure/running-head heuristics.
+- `src/stratascan/orient.py`: **new** — right-angle orientation detection (0°/90°/180°/270°): Tesseract OSD (`--psm 0`, fast and free; verified 36/36 on upside-down scanned forms at confidence ≥ 9.4) with a vision-language fallback (`vlm_orient` via strata-models' `vision-language` role) when OSD is unavailable, fails (pure handwriting) or scores below `OSD_MIN_CONF`.
+- `src/stratascan/handwriting.py`: **new** — vision-language transcription (`transcribe_params`, `transcribe`, `ocr_record`) for handwritten and mixed printed+handwritten documents (including ticked checkboxes `[x]`/`[ ]`, tables and marginalia) into clean Markdown, crisp 1-bit monochrome cleanup (`to_mono1`, `save_mono1_png`: local background subtraction removing paper grain and shaded boxes, 1D perpendicular line filter making divider lines/boxes solid, border-touching folded corner removal, dust-speck filtering), and 4-bit grayscale cleanup (`to_gray4`, `save_gray4_png`).
+- `src/stratascan/geometry.py`: **new** `normalise_angle` (folds angles into `(-180, 180]`), `rotate_guess` (rotates a `PageGuess` by a right angle and maps its crop into the new rotated scan canvas), and `find_streaks` / `remove_streaks` (detects exact-vertical stuck scanner sensor pixel streaks on the raw unrotated scan and repairs them by linearly interpolating adjacent non-stuck columns).
+- `src/stratascan/db/models.py`, `migrations/20261210_5bb3edad3ea3_book_mode.py` (**new**): add `Book.mode` (`"printed"` default, or `"handwritten"`).
+- `src/stratascan/settings.py`: add `handwriting` setting (default `claude-sonnet-5-5-api`, env `STRATASCAN_HANDWRITING`) and `handwriting_model()`.
+- `src/stratascan/pipeline.py`: `stage_detect` detects right-angle orientation via `orient.tesseract_osd` (with VLM fallback queued in bulk via `ahead.Ahead` when unsure) and applies `geometry.rotate_guess` (swapping spread left/right order on 180° turns); `render` runs `geometry.remove_streaks` on the raw scan before rotation and renders `mode="handwritten"` pages as crisp 1-bit monochrome PNGs; `stage_read` transcribes `mode="handwritten"` books via `handwriting.transcribe` in bulk without Tesseract, figure cutouts or running-head stripping.
+- `src/stratascan/export.py`: `page_markdown` keeps `mode="handwritten"` Markdown verbatim; **new** `add_mono1_page` (lossless 1-bit `/DeviceGray` `/BitsPerComponent 1` FlateDecode level-9 PDF page with an invisible `3 Tr` searchable text layer over the visible scan) and `add_gray4_page` (lossless 4-bit `/DeviceGray` PDF page).
+- `src/stratascan/cli.py`, `src/stratascan/server/app.py`, `web/src/api.ts`, `web/src/mocks/fixtures.ts`: expose `mode` (`printed` | `handwritten`) on `strata-scan add --mode`, `POST /api/books`, `POST /api/books/upload`, `PATCH /api/books/{id}`, and book responses.
+- `tests/unit/test_orient.py` (**new**), `tests/unit/test_handwriting.py` (**new**), `tests/unit/test_geometry.py`, `tests/unit/test_pipeline.py`, `tests/unit/test_export.py`, `tests/unit/test_cli.py`, `tests/unit/test_server.py`, `tests/unit/test_settings.py`, `README.md`, `AGENTS.md`.
+
 ## 2026-12-01
 
 **One book-wide scale factor (no larger than A4) applied equally to every page; trimmed book/cover images placed in context on a blank page (branch `book-scale-and-context`)**

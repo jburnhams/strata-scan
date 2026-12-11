@@ -33,6 +33,11 @@ BED_CONTRAST = 30
 FILL = 0.80  # a row or column that is less page than this is trimmed from the edge
 FULL = 0.94
 SMALL = 0.25  # a light region smaller than this share of the scan is not a page (a label on a dark cover)  # a light region covering this much of the scan means there is no background to cut
+STREAK_RAD = 10  # half-width (px) of the horizontal median baseline used to spot stuck scanner sensor columns
+STREAK_DIFF = 12.0  # minimum column-mean brightness excess (0-255) over the local horizontal median
+STREAK_SHOULDER = 3.0  # adjacent 1 px demosaic/compression bleed included in a detected streak
+STREAK_PERSIST = 0.70  # share of non-black rows where a stuck column must stay brighter than its neighbours
+STREAK_MAX_WIDTH = 8  # stuck sensor pixels (plus bleed) are narrow; wider light bands are margins or gutters
 
 
 @dataclass(frozen=True)
@@ -93,10 +98,116 @@ def apply(img: Image, angle: float, crop: tuple[int, int, int, int]) -> Image:
     return np.ascontiguousarray(r[y : y + h, x : x + w])
 
 
+def find_streaks(img: Image) -> list[tuple[int, int]]:
+    """Exact-vertical bright streaks caused by stuck scanner sensor pixels, as inclusive `(x0, x1)` column spans.
+
+    Must run on the raw scan before any rotation: a stuck sensor pixel runs strictly vertically down the whole scan, brighter than its
+    left/right neighbours across non-black rows in both the top and bottom halves, while staying narrow (≤ `STREAK_MAX_WIDTH` px). A
+    horizontal median baseline ignores step edges (paper on a dark bed) and wide margins."""
+    h, w = img.shape[:2]
+    if w < 2 * STREAK_RAD + 5 or h < 20:
+        return []
+    f = img.astype(np.float32) if img.ndim == 3 else img[:, :, None].astype(np.float32)
+    col_mean = np.asarray(f.mean(axis=0), dtype=np.float32)  # (W, C)
+    c = col_mean.shape[1]
+    pad = np.empty((w + 2 * STREAK_RAD, c), dtype=np.float32)
+    pad[:STREAK_RAD] = col_mean[0]
+    pad[STREAK_RAD : STREAK_RAD + w] = col_mean
+    pad[STREAK_RAD + w :] = col_mean[-1]
+    win = np.empty((2 * STREAK_RAD + 1, w, c), dtype=np.float32)
+    for i in range(2 * STREAK_RAD + 1):
+        win[i] = pad[i : i + w]
+    base = np.asarray(np.median(win, axis=0), dtype=np.float32)
+    diff = np.asarray((col_mean - base).max(axis=1), dtype=np.float32)
+    xs = np.nonzero(diff >= STREAK_DIFF)[0]
+    if xs.size == 0:
+        return []
+    runs: list[tuple[int, int]] = []
+    start = prev = int(xs[0])
+    for x in xs[1:]:
+        xi = int(x)
+        if xi == prev + 1:
+            prev = xi
+        else:
+            runs.append((start, prev))
+            start = prev = xi
+    runs.append((start, prev))
+
+    streaks: list[tuple[int, int]] = []
+    half = h // 2
+    for x0, x1 in runs:
+        if x1 - x0 + 1 > STREAK_MAX_WIDTH or x0 < 4 or x1 > w - 5:
+            continue
+        # Pull in 1 px shoulders from demosaicing/compression bleed so no faint halo remains beside the repaired strip.
+        while x0 > 4 and x1 - x0 + 1 < STREAK_MAX_WIDTH and float(diff[x0 - 1]) >= STREAK_SHOULDER:
+            x0 -= 1
+        while x1 < w - 5 and x1 - x0 + 1 < STREAK_MAX_WIDTH and float(diff[x1 + 1]) >= STREAK_SHOULDER:
+            x1 += 1
+        peak_x = x0 + argbest([float(v) for v in diff[x0 : x1 + 1]])
+        nb = 0.5 * (f[:, x0 - 1, :] + f[:, x1 + 1, :])
+        non_black = nb.max(axis=1) >= 20.0
+        top_nb, bot_nb = non_black[:half], non_black[half:]
+        if int(top_nb.sum()) < 10 or int(bot_nb.sum()) < 10:
+            continue
+        bright = (f[:, peak_x, :] - nb).max(axis=1) > 8.0
+        all_frac = float(bright[non_black].mean())
+        top_frac = float(bright[:half][top_nb].mean())
+        bot_frac = float(bright[half:][bot_nb].mean())
+        if all_frac >= STREAK_PERSIST and top_frac >= STREAK_PERSIST - 0.1 and bot_frac >= STREAK_PERSIST - 0.1:
+            streaks.append((x0, x1))
+    return streaks
+
+
+def remove_streaks(img: Image) -> Image:
+    """Repair vertical stuck-pixel streaks (`find_streaks`) by linearly interpolating each row from its adjacent non-stuck columns."""
+    streaks = find_streaks(img)
+    if not streaks:
+        return img
+    out = img.copy()
+    for x0, x1 in streaks:
+        n = x1 - x0 + 1
+        left = out[:, x0 - 1].astype(np.float32)
+        right = out[:, x1 + 1].astype(np.float32)
+        for i in range(n):
+            t = (i + 1) / (n + 1)
+            out[:, x0 + i] = np.rint((1.0 - t) * left + t * right).astype(np.uint8)
+    return out
+
+
 def clamp(crop: tuple[int, int, int, int], w: int, h: int) -> tuple[int, int, int, int]:
     x, y, cw, ch = crop
     x, y = max(0, min(int(x), w - 1)), max(0, min(int(y), h - 1))
     return x, y, max(1, min(int(cw), w - x)), max(1, min(int(ch), h - y))
+
+
+def normalise_angle(angle: float) -> float:
+    """`angle` folded into (-180, 180], rounded to hundredths of a degree."""
+    a = (float(angle) + 180.0) % 360.0 - 180.0
+    if a <= -180.0:
+        a += 360.0
+    return round(0.0 if abs(a) < 1e-9 else a, 2)
+
+
+def rotate_guess(guess: PageGuess, scan_size: tuple[int, int], turn: int) -> PageGuess:
+    """`guess` turned an additional right angle `turn` (degrees counter-clockwise: 0, 90, 180 or -90), with its crop
+    mapped into the newly rotated scan canvas so `apply(img, new.angle, new.crop)` is the upright page."""
+    t = round(normalise_angle(turn))
+    if t not in (0, 90, 180, -90):
+        raise ValueError(f"turn must be a right angle (0, 90, 180, -90), not {turn}")
+    if t == 0:
+        return guess
+    w, h = scan_size
+    rw, rh = rotated_size(w, h, guess.angle)
+    x, y, cw, ch = guess.crop
+    new_angle = normalise_angle(guess.angle + t)
+    nw, nh = rotated_size(w, h, new_angle)
+    if t == 180:
+        new_crop = (rw - x - cw, rh - y - ch, cw, ch)
+    elif t == 90:
+        new_crop = (y, rw - x - cw, ch, cw)
+    else:
+        new_crop = (rh - y - ch, x, ch, cw)
+    return PageGuess(new_angle, clamp(new_crop, nw, nh), guess.confidence, guess.side)
 
 
 def _page_mask(small: Image) -> Image:

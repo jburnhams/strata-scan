@@ -53,9 +53,11 @@ from stratascan import (
     files,
     gate,
     geometry,
+    handwriting,
     kept,
     layout,
     marks,
+    orient,
     pictures,
     qc,
     rows,
@@ -190,11 +192,13 @@ class Runner:
         correct: CorrectFn | None = models_correct,
         reread: RereadFn | None = models_reread,
         run_model: layout.RunFn | None = layout.models_run,
+        osd: orient.OsdFn | None = orient.tesseract_osd,
     ) -> None:
         self.ocr = ocr
         self.correct: CorrectFn | None = correct
         self.reread = reread
         self.run_model: layout.RunFn | None = run_model  # None: no layout (tests)
+        self.osd: orient.OsdFn | None = osd
         self._q: deque[Task] = deque()
         self._cv = threading.Condition()
         self._busy = False
@@ -428,6 +432,8 @@ class Runner:
 
     def stage_detect(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
         with store.session() as s:
+            book = s.get(Book, book_id)
+            mode = book.mode if book else "printed"
             scans = list(s.scalars(select(Scan).where(Scan.book_id == book_id).order_by(Scan.position)))
             # a scan with any of a person's work on its pages is left alone: a cut, typed text or a drawn picture (re-detecting
             # would delete the pages, and the text and pictures with them)
@@ -441,25 +447,75 @@ class Runner:
         last = max(x.position for x in scans)
 
         guesses: dict[int, tuple[list[geometry.PageGuess], tuple[int, int]]] = {}
+        osd_results: dict[int, tuple[int, float] | None] = {}
 
         def guess(scan: Scan) -> None:
             if scan.id in hand:
                 return
-            img = read_image(os.path.join(files.book_dir(book_id), scan.file))
+            path = os.path.join(files.book_dir(book_id), scan.file)
+            img = read_image(path)
             guesses[scan.id] = (geometry.find_pages(img), (img.shape[1], img.shape[0]))
+            if self.osd is not None:
+                osd_results[scan.id] = self.osd(path, scan.dpi or 300)
 
         errors = self._each(book_id, scans, guess)
         whole = geometry.unbedded(guesses)
+        turns: dict[int, int] = {}
+        unsure: list[Scan] = []
+        for scan in scans:
+            if scan.id not in guesses:
+                continue
+            res = osd_results.get(scan.id)
+            if res is not None and res[1] >= orient.OSD_MIN_CONF:
+                turns[scan.id] = res[0]
+            elif self.osd is not None:
+                unsure.append(scan)
+        vlm_model = settings.correct_model()
+        if mode == "handwritten" and unsure and self.run_model is not None and vlm_model is not None:
+            # Tesseract OSD could not tell on a handwritten document (pure handwriting has no printed text for OSD): fall back to a VLM
+            # on the scan preview. Printed books skip this so blank pages, covers and engravings do not make unnecessary VLM calls.
+            preview_of: dict[int, str] = {}
+            for scan in unsure:
+                prev = files.preview(book_id, "scan", scan.id)
+                preview_of[scan.id] = prev if os.path.isfile(prev) else os.path.join(files.book_dir(book_id), scan.file)
+            orient_calls: list[ahead.Call] = (
+                [
+                    ("vision-language", orient.vlm_orient_params(preview_of[scan.id], vlm_model), vlm_model)
+                    for scan in unsure
+                ]
+                if self.run_model is layout.models_run
+                else []
+            )
+            with self.queued_ahead(orient_calls):
+                orient_run = self.run_model
+
+                def ask_orient(scan: Scan) -> None:
+                    if orient_run is None:
+                        return
+                    turn = orient.vlm_orient(preview_of[scan.id], orient_run, vlm_model)
+                    if turn is not None:
+                        turns[scan.id] = turn
+
+                self._each(book_id, unsure, ask_orient)
 
         def detect(scan: Scan) -> None:
             if scan.id not in guesses:
                 return
-            found = guesses[scan.id][0]
+            found, size = guesses[scan.id]
             if scan.id in whole:
                 # a book scanned without a bed round its pages (each scan already the page): a page found much smaller than its scan is a
                 # light patch of a full-page plate, not the page (Jonathan's third book: five plates cut to strips of margin)
                 img = read_image(os.path.join(files.book_dir(book_id), scan.file))
                 found = [geometry.whole_page(img)]
+            turn = turns.get(scan.id, 0)
+            if turn:
+                found = [geometry.rotate_guess(g, size, turn) for g in found]
+                if turn == 180 and len(found) == 2:
+                    # an upside-down spread swaps left and right pages when turned right-side up
+                    found = [
+                        geometry.PageGuess(found[1].angle, found[1].crop, found[1].confidence, "left"),
+                        geometry.PageGuess(found[0].angle, found[0].crop, found[0].confidence, "right"),
+                    ]
             with store.session() as s:
                 old = list(s.scalars(select(Page.id).where(Page.scan_id == scan.id)))
                 s.execute(delete(Page).where(Page.scan_id == scan.id))
@@ -503,12 +559,16 @@ class Runner:
         with store.session() as s:
             book = s.get(Book, book_id)
             lang = book.lang if book else "eng"
+            mode = book.mode if book else "printed"
             q = select(Page).where(Page.book_id == book_id).order_by(Page.position)
             if pages is not None:
                 q = q.where(Page.id.in_(pages))
             todo = list(s.scalars(q))
         if not todo:
             raise StageError("the book has no pages: find them first")
+        if mode == "handwritten":
+            self._read_handwritten(book_id, todo)
+            return
         # two passes: the OCR of every page, then its cloud calls (correction, layout) queued in bulk and each page finished as they come
         readings: dict[int, Reading] = {}
 
@@ -519,6 +579,59 @@ class Runner:
         read = [p for p in todo if p.id in readings]
         with self.queued_ahead(self.read_calls(read, readings)):
             errors += self._each(book_id, read, lambda p: self.finish_read(p, readings.pop(p.id)))
+        if errors:
+            self._progress(book_id, error=f"{len(errors)} of {len(todo)} pages could not be read: {errors[0]}")
+
+    def _read_handwritten(self, book_id: int, todo: list[Page]) -> None:
+        """Read handwritten or mixed (printed + handwritten / form) pages directly with a vision-language model on strata-models: no
+        Tesseract OCR, no figure cutouts (which would mistake handwriting for engravings) and no book running-head stripping."""
+        model = settings.handwriting_model()
+        if model is None:
+            raise StageError("handwriting reading is off: set the `handwriting` setting to a vision-language model")
+        if self.run_model is None:
+            raise StageError("handwriting reading needs strata-models' vision-language role")
+
+        def ensure_rendered(p: Page) -> None:
+            if not p.rendered or not os.path.isfile(files.page_png(p.book_id, p.id)):
+                render(p)
+
+        errors = self._each(book_id, todo, ensure_rendered)
+        ready = [p for p in todo if os.path.isfile(files.page_png(p.book_id, p.id))]
+        calls: list[ahead.Call] = (
+            [
+                ("vision-language", handwriting.transcribe_params(files.page_png(p.book_id, p.id), model), model)
+                for p in ready
+            ]
+            if self.run_model is layout.models_run
+            else []
+        )
+        with self.queued_ahead(calls):
+            read_run = self.run_model
+
+            def read_one(p: Page) -> None:
+                if read_run is None:
+                    return
+                png = files.page_png(p.book_id, p.id)
+                try:
+                    text = handwriting.transcribe(png, read_run, model)
+                except layout.CallError as e:
+                    with store.session() as s:
+                        s.execute(update(Page).where(Page.id == p.id).values(error=str(e)))
+                    raise StageError(str(e)) from e
+                img = read_image(png)
+                rec = handwriting.ocr_record(text, model, img.shape[1], img.shape[0])
+                files.remove(files.rebuilt_pdf(p.book_id, p.id))
+                with store.session() as s:
+                    row = s.get(Page, p.id)
+                    if row is None:
+                        return
+                    if row.ocr is None and row.kind == "text":
+                        row.kind = "text" if text.strip() else "blank"
+                    row.ocr, row.ocr_model, row.ocr_conf, row.error = rec, model, None, None
+                    if not row.text_edited:
+                        row.text = text
+
+            errors += self._each(book_id, ready, read_one)
         if errors:
             self._progress(book_id, error=f"{len(errors)} of {len(todo)} pages could not be read: {errors[0]}")
 
@@ -1528,9 +1641,18 @@ def render(page: Page) -> None:
         scan = s.get(Scan, page.scan_id)
         if scan is None:
             raise StageError(f"page {page.id} has no scan")
+        book = s.get(Book, page.book_id)
+        mode = book.mode if book else "printed"
         src = os.path.join(files.book_dir(page.book_id), scan.file)
-    img = geometry.apply(read_image(src), page.angle, (page.crop_x, page.crop_y, page.crop_w, page.crop_h))
-    cv2.imwrite(files.page_png(page.book_id, page.id), img)
+    img = geometry.apply(
+        geometry.remove_streaks(read_image(src)), page.angle, (page.crop_x, page.crop_y, page.crop_w, page.crop_h)
+    )
+    if mode == "handwritten":
+        # handwritten/form scans are stored as crisp 1-bit monochrome (pure black ink on pure white paper, folded corners removed)
+        img = handwriting.to_mono1(img)
+        handwriting.save_mono1_png(files.page_png(page.book_id, page.id), img)
+    else:
+        cv2.imwrite(files.page_png(page.book_id, page.id), img)
     write_jpeg(files.preview(page.book_id, "page", page.id), img, files.PREVIEW)
     write_jpeg(files.preview(page.book_id, "thumb", page.id), img, files.THUMB)
     with store.session() as s:
