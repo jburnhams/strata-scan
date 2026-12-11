@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from typing import Any, cast
 
@@ -35,6 +35,7 @@ DETAIL_PROMPT = (
 )
 
 ClassifyFn = Callable[[str, str], dict[str, Any]]
+CornersFn = Callable[[str, str], Mapping[str, Sequence[float]]]
 ColourFn = Callable[[str], tuple[float, float, float] | None]
 DetailFn = Callable[[str, str, str], str]
 
@@ -65,6 +66,27 @@ def models_classify(path: str, model: str) -> dict[str, Any]:
         params["temperature"] = 0.0
     result = sm.run("vision-language", params, model=model, app=APP)
     return _parse_json(str(result.get("text") or ""))
+
+
+def models_corners(path: str, model: str) -> dict[str, list[float]]:
+    """Locate normalized `0..1000` print corners (`tl`, `tr`, `br`, `bl`) in a phone/camera photo via `strata-models`."""
+    params: dict[str, Any] = {
+        "image": path,
+        "preset": "photo-corners-v1",
+        "max_tokens": 2048,
+    }
+    if model not in MODEL_GROUPS and not model.endswith("-api"):
+        params["temperature"] = 0.0
+    result = sm.run("vision-language", params, model=model, app=APP)
+    parsed = _parse_json(str(result.get("text") or ""))
+    out: dict[str, list[float]] = {}
+    for key in ("tl", "tr", "br", "bl"):
+        raw = parsed.get(key)
+        if not isinstance(raw, (list, tuple)) or len(cast("Sequence[Any]", raw)) != 2:
+            raise ValueError(f"missing corner {key!r} from photo-corners-v1")
+        pair = cast("Sequence[Any]", raw)
+        out[key] = [float(pair[0]), float(pair[1])]
+    return out
 
 
 def models_colour(path: str) -> tuple[float, float, float] | None:

@@ -71,6 +71,7 @@ from stratascan.db.models import Book, Figure, Page, Scan
 
 log = logging.getLogger("stratascan")
 APP = "strata-scan"
+PHOTO_MODES = ("photos", "camera")
 STAGES = ("import", "detect", "read", "export")  # a whole book
 ALL_STAGES = (
     "import",
@@ -197,6 +198,7 @@ class Runner:
         run_model: layout.RunFn | None = layout.models_run,
         osd: orient.OsdFn | None = orient.tesseract_osd,
         enhance_photo: Callable[..., dict[str, Any]] = enhance.enhance_photo,
+        corners: enhance.CornersFn = enhance.models_corners,
     ) -> None:
         self.ocr = ocr
         self.correct: CorrectFn | None = correct
@@ -204,6 +206,7 @@ class Runner:
         self.run_model: layout.RunFn | None = run_model  # None: no layout (tests)
         self.osd: orient.OsdFn | None = osd
         self.enhance_photo = enhance_photo
+        self.corners = corners
         self._q: deque[Task] = deque()
         self._cv = threading.Condition()
         self._busy = False
@@ -452,6 +455,9 @@ class Runner:
         if mode == "photos":
             self._detect_photos(book_id, scans, hand, re_render_only=pages is not None)
             return
+        if mode == "camera":
+            self._detect_camera(book_id, scans, hand, re_render_only=pages is not None)
+            return
         last = max(x.position for x in scans)
 
         guesses: dict[int, tuple[list[geometry.PageGuess], tuple[int, int]]] = {}
@@ -665,7 +671,82 @@ class Runner:
                 created_ids.append(p.id)
 
         renumber(book_id)
+        self._orient_and_render_photos(book_id, created_ids, errors)
 
+    def _detect_camera(self, book_id: int, scans: list[Scan], hand: set[int], *, re_render_only: bool = False) -> None:
+        """Phone/camera pictures of physical prints (`mode='camera'`): locate print corners via `photo-corners-v1`,
+        perspective-rectify + LSD-snap via `strata_python.scan.rectify_photo_quad`, orient upright, and render."""
+        if re_render_only:
+            with store.session() as s:
+                todo = list(s.scalars(select(Page).where(Page.book_id == book_id, Page.rendered.is_(False))))
+            errors = self._each(book_id, todo, lambda p: render(p))
+            if errors:
+                self._progress(book_id, error=f"{len(errors)} photo(s) failed: {errors[0]}")
+            return
+
+        active = [sc for sc in scans if sc.id not in hand]
+        if not active:
+            return
+        corner_model = settings.orient_model() or "small"
+        rectified: dict[int, tuple[geometry.Image, dict[str, Any]]] = {}
+
+        def rectify_one(sc: Scan) -> None:
+            src = os.path.join(files.book_dir(book_id), sc.file)
+            img = read_image(src)
+            corners_norm = self.corners(src, corner_model)
+            res = scanlib.rectify_photo_quad(img, corners_norm)
+            rectified[sc.id] = (
+                res.image,
+                {
+                    "mode": "camera",
+                    "corners": [list(c) for c in res.corners],
+                    "snapped_sides": list(res.snapped_sides),
+                },
+            )
+
+        errors = self._each(book_id, active, rectify_one)
+        created_ids: list[int] = []
+        active_ids = [sc.id for sc in active]
+        with store.session() as s:
+            old = list(s.scalars(select(Page.id).where(Page.book_id == book_id, Page.scan_id.in_(active_ids))))
+            s.execute(delete(Page).where(Page.book_id == book_id, Page.scan_id.in_(active_ids)))
+            for pid in old:
+                files.remove(
+                    files.page_png(book_id, pid),
+                    files.merged_png(book_id, pid),
+                    files.enhanced_png(book_id, pid),
+                    files.preview(book_id, "page", pid),
+                    files.preview(book_id, "thumb", pid),
+                )
+            for sc in active:
+                if sc.id not in rectified:
+                    continue
+                img, meta = rectified[sc.id]
+                h, w = int(img.shape[0]), int(img.shape[1])
+                p = Page(
+                    book_id=book_id,
+                    scan_id=sc.id,
+                    position=sc.position,
+                    side="single",
+                    angle=0.0,
+                    crop_x=0,
+                    crop_y=0,
+                    crop_w=w,
+                    crop_h=h,
+                    confidence=0.9,
+                    kind="picture",
+                    ocr=meta,
+                )
+                s.add(p)
+                s.flush()
+                cv2.imwrite(files.merged_png(book_id, p.id), img)
+                write_jpeg(files.preview(book_id, "page", p.id), img, files.PREVIEW)
+                created_ids.append(p.id)
+
+        renumber(book_id)
+        self._orient_and_render_photos(book_id, created_ids, errors)
+
+    def _orient_and_render_photos(self, book_id: int, created_ids: list[int], errors: list[str]) -> None:
         vlm_model = settings.orient_model()
         if created_ids and self.run_model is not None and vlm_model is not None:
             orient_calls: list[ahead.Call] = (
@@ -729,7 +810,7 @@ class Runner:
             todo = list(s.scalars(q))
         if not todo:
             raise StageError("the book has no pages: find them first")
-        if mode == "photos":
+        if mode in PHOTO_MODES:
             return
         if mode == "handwritten":
             self._read_handwritten(book_id, todo)
@@ -939,7 +1020,7 @@ class Runner:
             book = s.get(Book, book_id)
             if book is not None and book.mode == "handwritten":
                 raise StageError("handwritten documents are not set in type; export book.pdf directly")
-            if book is not None and book.mode == "photos":
+            if book is not None and book.mode in PHOTO_MODES:
                 raise StageError("scanned photos are not set in type; export photos directly")
             # every page but a skipped one: the only scans a finished book keeps are its pictures and patterns (Jonathan, 2026-11-26)
             q = select(Page).where(Page.book_id == book_id, Page.kind != "skip")
@@ -1670,8 +1751,8 @@ class Runner:
             book = s.get(Book, book_id)
             if book is None:
                 return
-            if book.mode != "photos":
-                raise StageError("enhance only applies to scanned photo collections (mode='photos')")
+            if book.mode not in PHOTO_MODES:
+                raise StageError("enhance only applies to photo collections (mode='photos' or mode='camera')")
             q = select(Page).where(Page.book_id == book_id, Page.kind != "skip").order_by(Page.position)
             if pages is not None:
                 q = q.where(Page.id.in_(pages))
@@ -1858,7 +1939,7 @@ def render(page: Page) -> None:
         mode = book.mode if book else "printed"
         src = os.path.join(files.book_dir(page.book_id), scan.file)
     merged_path = files.merged_png(page.book_id, page.id)
-    if mode == "photos" and os.path.isfile(merged_path):
+    if mode in PHOTO_MODES and os.path.isfile(merged_path):
         img = geometry.apply(read_image(merged_path), page.angle, (page.crop_x, page.crop_y, page.crop_w, page.crop_h))
     else:
         img = geometry.apply(

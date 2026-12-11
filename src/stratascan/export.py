@@ -387,10 +387,11 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
     out_dir = os.path.dirname(files.export(book_id, "x"))
     shutil.rmtree(os.path.join(out_dir, "figures"), ignore_errors=True)
     os.makedirs(os.path.join(out_dir, "figures"))
+    is_photo = book.mode in ("photos", "camera")
     shutil.rmtree(os.path.join(out_dir, "photos"), ignore_errors=True)
     shutil.rmtree(os.path.join(out_dir, "enhanced"), ignore_errors=True)
-    any_enhanced = book.mode == "photos" and any(os.path.isfile(files.enhanced_png(book_id, p.id)) for p in pages)
-    if book.mode == "photos":
+    any_enhanced = is_photo and any(os.path.isfile(files.enhanced_png(book_id, p.id)) for p in pages)
+    if is_photo:
         os.makedirs(os.path.join(out_dir, "photos"))
         if any_enhanced:
             os.makedirs(os.path.join(out_dir, "enhanced"))
@@ -402,7 +403,7 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
     any_rebuilt = any(os.path.isfile(files.rebuilt_pdf(book_id, p.id)) for p in pages)
     rebuilt = PdfWriter() if any_rebuilt else None
     for i, p in enumerate(pages, 1):
-        if book.mode == "photos":
+        if is_photo:
             src_photo = files.page_png(book_id, p.id)
             if os.path.isfile(src_photo):
                 shutil.copyfile(src_photo, os.path.join(out_dir, "photos", f"{p.position:03d}.png"))

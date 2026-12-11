@@ -9,7 +9,7 @@ export interface Settings { data_dir: string; max_dpi: string; workers: string }
 
 /** The stage a book is in: `idle` when nothing runs. */
 export type Stage = 'idle' | 'import' | 'detect' | 'read' | 'rebuild' | 'pictures' | 'export'
-export type BookMode = 'printed' | 'handwritten' | 'photos'
+export type BookMode = 'printed' | 'handwritten' | 'photos' | 'camera'
 
 /** `GET /api/books` and `GET /api/books/{id}` (which adds `files`: name → modified, seconds since the epoch). */
 export interface Book {

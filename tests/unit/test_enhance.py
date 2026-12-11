@@ -216,3 +216,49 @@ def test_stage_enhance_and_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert b is not None
         assert b.error is not None
         assert "mode='photos'" in b.error
+
+
+def test_models_corners_and_camera_mode_detect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings.save({"data_dir": str(tmp_path / "data"), "orient": "off"})
+    scene = tmp_path / "cam.jpg"
+    img = np.full((300, 400, 3), (45, 75, 115), dtype=np.uint8)
+    quad = np.array([[40, 30], [360, 40], [380, 270], [20, 260]], dtype=np.int32)
+    cv2.fillConvexPoly(img, quad, (220, 215, 210))
+    cv2.imwrite(str(scene), img)
+
+    monkeypatch.setattr(
+        enhance.sm,
+        "run",
+        lambda *a, **kw: {"text": '{"tl": [100, 100], "tr": [900, 130], "br": [950, 900], "bl": [50, 870]}'},
+    )
+    parsed = enhance.models_corners(str(scene), "small")
+    assert parsed["tl"] == [100.0, 100.0]
+
+    monkeypatch.setattr(enhance.sm, "run", lambda *a, **kw: {"text": '{"tl": [100, 100]}'})
+    with pytest.raises(ValueError, match="missing corner"):
+        enhance.models_corners(str(scene), "qwen3.5-9b-vl")
+
+    with store.session() as s:
+        book = Book(title="Camera Photos", source=str(tmp_path), mode="camera")
+        s.add(book)
+        s.flush()
+        sc = Scan(book_id=book.id, position=1, file="scans/0001.png", width=400, height=300, dpi=300)
+        s.add(sc)
+        s.flush()
+        book_id = book.id
+    cv2.imwrite(files.path(book_id, "scans", "0001.png"), img)
+
+    runner = pipeline.Runner(
+        run_model=None,
+        corners=lambda path, model: {"tl": [100, 100], "tr": [900, 130], "br": [950, 900], "bl": [50, 870]},
+    )
+    runner.run(pipeline.Task(book_id, ("detect", "read", "export")))
+    with store.session() as s:
+        pages = list(s.query(Page).filter(Page.book_id == book_id).all())
+        assert len(pages) == 1
+        assert pages[0].ocr is not None
+        assert pages[0].ocr["mode"] == "camera"
+        pid = pages[0].id
+    rect = cv2.imread(files.page_png(book_id, pid))
+    assert rect is not None
+    assert float(rect.mean()) > 200.0
