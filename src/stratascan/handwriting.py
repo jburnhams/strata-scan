@@ -15,12 +15,6 @@ from PIL import Image as PILImage
 
 from stratascan import geometry, layout
 
-# Normalization stretch for 4-bit grayscale handwritten/form scans: paper background (≥ WHITE of local illumination) snaps to pure white
-# (255), text and ballpoint/pencil strokes (≤ BLACK) snap to pure black (0), and shaded form boxes land cleanly in mid/light gray.
-GRAY4_BLACK = 0.55
-GRAY4_WHITE = 0.90
-_GRAY4_PALETTE = [v for i in range(16) for v in (i * 17, i * 17, i * 17)]
-
 PROMPT = (
     "Transcribe this scanned document page into clean Markdown in reading order.\n"
     "- Include all printed text (headings, labels, questions, form numbers) and all handwritten text, notes, and marginalia.\n"
@@ -30,7 +24,7 @@ PROMPT = (
     "- If the page is blank, return an empty response.\n"
     "- Output ONLY the transcription, with no commentary or surrounding code fences."
 )
-_FENCE_RE = re.compile(r"^\s*```(?:markdown|md)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL | re.IGNORECASE)
+_FENCE_RE = re.compile(r"^\s*```(?:markdown|md)?\s*\n(.*?)```\s*$", re.DOTALL | re.IGNORECASE)
 
 
 def transcribe_params(path: str, model: str | None = None) -> dict[str, Any]:
@@ -67,106 +61,6 @@ def ocr_record(text: str, model: str, width: int, height: int) -> dict[str, Any]
         "blocks": [],
         "unread": [],
     }
-
-
-def to_gray4(img: geometry.Image, *, black: float = GRAY4_BLACK, white: float = GRAY4_WHITE) -> geometry.Image:
-    """Convert a scanned document page to clean 4-bit grayscale (16 levels: 0, 17, 34, ..., 255).
-
-    Separates crisp ink (printed text, table rules, checkboxes, handwriting) from the underlying surface (paper + shaded boxes):
-    1. A coarse-grid 88th-percentile illumination field flattens uneven paper lighting without erasing shaded form boxes.
-    2. Dark ink pixels are masked out and the ink-free surface is box-averaged to 1/4 scale (averaging halftone dots into flat gray),
-       inpainted across ink strokes, and smoothed with an edge-preserving bilateral filter.
-    3. Paper snaps to pure white (255), small stray margin smudges are dropped, and shaded regions snap to solid flat gray tiers
-       (light/mid/dark gray) with interior holes closed.
-    4. Crisp ink is composited back on top down to pure black (0) with 4-bit anti-aliased edges."""
-    g = geometry.gray(img)
-    h, w = g.shape
-    if h < 16 or w < 16:
-        levels = np.rint((g.astype(np.float32) / 255.0) * 15.0).astype(np.uint8)
-        return np.asarray(levels * 17, dtype=np.uint8)
-
-    # 1. Smooth paper illumination field (coarse grid, 88th percentile -> cubic)
-    gh, gw = max(4, min(10, h // 200)), max(4, min(8, w // 200))
-    grid = np.empty((gh, gw), dtype=np.float32)
-    ys = [round(i * h / gh) for i in range(gh + 1)]
-    xs = [round(i * w / gw) for i in range(gw + 1)]
-    for r in range(gh):
-        for c in range(gw):
-            tile = g[ys[r] : ys[r + 1], xs[c] : xs[c + 1]]
-            if tile.size:
-                vals = tile.ravel().copy()
-                vals.sort()
-                grid[r, c] = float(vals[int(0.88 * (vals.size - 1))])
-            else:
-                grid[r, c] = 255.0
-    bg = np.asarray(cv2.resize(grid, (w, h), interpolation=cv2.INTER_CUBIC), dtype=np.float32)
-    bg = np.maximum(bg, 1.0)
-    norm = np.minimum(np.maximum(g.astype(np.float32) / bg, 0.0), 1.0)
-    norm_u8 = np.rint(norm * 255.0).astype(np.uint8)
-
-    # 2. Identify dark ink pixels so they do not darken the surface tone estimate
-    blur_local = np.asarray(cv2.GaussianBlur(norm_u8, (31, 31), 0), dtype=np.int16)
-    ink_mask = ((blur_local - norm_u8.astype(np.int16)) > 24) | (norm_u8 < int(black * 255))
-    ink_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    ink_mask_u8 = np.asarray(cv2.dilate(ink_mask.astype(np.uint8) * 255, ink_k), dtype=np.uint8)
-
-    # 3. Build ink-free surface at 1/4 scale by averaging only non-ink pixels (averaging halftone dots into smooth gray)
-    sw, sh = max(4, w // 4), max(4, h // 4)
-    non_ink: NDArray[np.float32] = (ink_mask_u8 == 0).astype(np.float32)
-    weighted: NDArray[np.float32] = norm_u8.astype(np.float32) * non_ink
-    num: NDArray[np.float32] = np.asarray(
-        cv2.resize(weighted, (sw, sh), interpolation=cv2.INTER_AREA), dtype=np.float32
-    )
-    den: NDArray[np.float32] = np.asarray(cv2.resize(non_ink, (sw, sh), interpolation=cv2.INTER_AREA), dtype=np.float32)
-    valid = den >= 0.15
-    hole = (~valid).astype(np.uint8) * 255
-    surf_s = np.full((sh, sw), 255, dtype=np.uint8)
-    surf_s[valid] = np.rint(np.minimum(np.maximum(num[valid] / den[valid], 0.0), 255.0)).astype(np.uint8)
-    if bool(hole.any()):
-        surf_s = np.asarray(cv2.inpaint(surf_s, hole, 5, cv2.INPAINT_TELEA), dtype=np.uint8)
-    for _ in range(3):
-        surf_s = np.asarray(cv2.bilateralFilter(surf_s, 7, 12, 10), dtype=np.uint8)
-
-    # Classify shaded regions at 1/4 scale: close small interior holes, drop small stray margin smudges
-    shaded_s = (surf_s < int(white * 255)).astype(np.uint8)
-    k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
-    shaded_s = np.asarray(cv2.morphologyEx(shaded_s, cv2.MORPH_CLOSE, k_close), dtype=np.uint8)
-    n_cc, labels, stats, _ = cv2.connectedComponentsWithStats(shaded_s, connectivity=8)
-    lab = np.asarray(labels, dtype=np.int32)
-    areas = np.asarray(stats, dtype=np.int64)[:, cv2.CC_STAT_AREA]
-    min_blob = max(40, int(0.0015 * sw * sh))
-    keep_shaded = np.zeros((sh, sw), dtype=np.bool_)
-    for idx in range(1, n_cc):
-        if int(areas[idx]) >= min_blob:
-            keep_shaded[lab == idx] = True
-
-    # Snap surface to pure white (15) or solid gray tiers (light=13, mid=11, darker=9)
-    surf_lv_s = np.full((sh, sw), 15, dtype=np.uint8)
-    surf_lv_s[keep_shaded] = 13
-    surf_lv_s[keep_shaded & (surf_s < int(0.80 * 255))] = 11
-    surf_lv_s[keep_shaded & (surf_s < int(0.68 * 255))] = 9
-
-    surf_f = np.asarray(cv2.resize(surf_lv_s, (w, h), interpolation=cv2.INTER_NEAREST), dtype=np.float32) / 15.0
-    ref_u8 = np.asarray(cv2.resize(surf_s, (w, h), interpolation=cv2.INTER_LINEAR), dtype=np.float32)
-
-    # 4. Composite crisp black ink back on top (suppressing halftone dots while keeping thin text and pen strokes sharp)
-    ink_src = np.asarray(cv2.bilateralFilter(norm_u8, 3, 25, 25), dtype=np.float32)
-    ink_diff = ref_u8 - ink_src
-    ink_alpha = np.minimum(np.maximum((ink_diff - 30.0) / (95.0 - 30.0), 0.0), 1.0)
-    dark_alpha = np.minimum(np.maximum((black - norm) / max(1e-6, black - 0.32), 0.0), 1.0)
-    alpha = np.maximum(ink_alpha, dark_alpha)
-
-    out_f = surf_f * (1.0 - alpha)
-    levels = np.rint(np.minimum(np.maximum(out_f, 0.0), 1.0) * 15.0).astype(np.uint8)
-    return np.asarray(levels * 17, dtype=np.uint8)
-
-
-def save_gray4_png(path: str, gray4: geometry.Image) -> None:
-    """Write a 4-bit grayscale image (values in {0, 17, ..., 255}) as a compact 4-bit indexed grayscale PNG."""
-    levels = np.asarray(gray4 // 17, dtype=np.uint8)
-    im = PILImage.fromarray(levels, mode="P")
-    im.putpalette(_GRAY4_PALETTE)
-    im.save(path, "PNG", optimize=True)
 
 
 def to_mono1(img: geometry.Image) -> geometry.Image:

@@ -1032,10 +1032,15 @@ def test_handwritten_mode_reads_with_vlm_and_exports_markdown(tmp_path, monkeypa
     r_fail = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=fail_vlm, osd=lambda *_: (0, 10.0))
     r_fail.run(pipeline.Task(book_id, ("read",), (ps[0].id,)))
     assert "vlm down" in (book(book_id).error or "")
+    assert "vlm down" in (pages_of(book_id)[0].error or "")
 
     r_no_model = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=None, osd=lambda *_: (0, 10.0))
     r_no_model.run(pipeline.Task(book_id, ("read",)))
     assert "vision-language" in (book(book_id).error or "")
+
+    # Rebuild is rejected cleanly on handwritten books.
+    r2.run(pipeline.Task(book_id, ("rebuild",)))
+    assert "not set in type" in (book(book_id).error or "")
 
     monkeypatch.setenv("STRATASCAN_HANDWRITING", "off")
     r2.run(pipeline.Task(book_id, ("read",)))

@@ -60,6 +60,7 @@ def test_corrupt_or_non_dict_settings_file():
 
 
 def test_handwriting_setting(monkeypatch):
+    monkeypatch.delenv("STRATASCAN_HANDWRITING", raising=False)
     assert settings.handwriting_model() == "claude-sonnet-5-5-api"
     monkeypatch.setenv("STRATASCAN_HANDWRITING", "off")
     assert settings.handwriting_model() is None

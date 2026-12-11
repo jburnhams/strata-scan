@@ -83,9 +83,11 @@ def test_set_and_serve_commands(capsys, monkeypatch):
     assert called == [["--host", "0.0.0.0", "--port", "9000"]]
 
 
-def test_add_handwritten_mode(capsys, tmp_path):
+def test_add_handwritten_mode(capsys, tmp_path, monkeypatch):
     from books import book_pdf
 
+    monkeypatch.setenv("STRATASCAN_CORRECT", "off")
+    monkeypatch.setenv("STRATASCAN_HANDWRITING", "off")
     src = book_pdf(str(tmp_path / "Notes.pdf"))
     assert cli.main(["add", src, "--mode", "handwritten", "--no-read"]) == 0
     capsys.readouterr()

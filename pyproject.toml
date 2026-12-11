@@ -40,7 +40,7 @@ artifacts = ["src/stratascan/server/static/**"]
 [tool.pytest.ini_options]
 pythonpath = ["tests/utils"]
 strata_env_prefix = "STRATASCAN"                 # strata-python plugin: STRATASCAN_HOME and STRATASCAN_DATA point into a tmp dir for every test
-strata_tuning_vars = ["STRATASCAN_MAX_DPI", "STRATASCAN_WORKERS", "STRATA_MODELS_URL"]  # removed from the environment for every test
+strata_tuning_vars = ["STRATASCAN_MAX_DPI", "STRATASCAN_WORKERS", "STRATASCAN_HANDWRITING", "STRATA_MODELS_URL"]  # removed from the environment for every test
 testpaths = ["tests/unit"]
 addopts = "-ra --timeout=300 --strict-markers --strict-config"
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]       # TestClient noise from the installed starlette; remove when the dependency moves on

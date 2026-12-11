@@ -257,37 +257,6 @@ def load(book_id: int) -> tuple[Book, list[Page], dict[int, list[Figure]], dict[
     return book, pages, figs, dpi
 
 
-def add_gray4_page(pdf: PdfWriter, png: str, dpi: int) -> None:
-    """Embed a 4-bit grayscale page PNG directly as a lossless `/DeviceGray` `/BitsPerComponent 4` FlateDecode PDF page (no JPEG artifacts,
-    ~400-700 kB per 300 dpi A4 page instead of 17 MB uncompressed)."""
-    with Image.open(png) as im:
-        levels = np.asarray(im.convert("L"), dtype=np.uint8) // 17
-    h, w = levels.shape
-    if w % 2:
-        padded = np.zeros((h, w + 1), dtype=np.uint8)
-        padded[:, :w] = levels
-    else:
-        padded = levels
-    packed = ((padded[:, 0::2] << 4) | padded[:, 1::2]).tobytes()
-    w_pt, h_pt = w * 72.0 / max(1, dpi), h * 72.0 / max(1, dpi)
-    page = pdf.add_blank_page(width=w_pt, height=h_pt)
-    img_obj = DecodedStreamObject()
-    img_obj.set_data(packed)
-    img_obj[NameObject("/Type")] = NameObject("/XObject")
-    img_obj[NameObject("/Subtype")] = NameObject("/Image")
-    img_obj[NameObject("/Width")] = NumberObject(w)
-    img_obj[NameObject("/Height")] = NumberObject(h)
-    img_obj[NameObject("/ColorSpace")] = NameObject("/DeviceGray")
-    img_obj[NameObject("/BitsPerComponent")] = NumberObject(4)
-    img_ref = pdf._add_object(img_obj.flate_encode(level=9))  # pyright: ignore[reportPrivateUsage]
-    page[NameObject("/Resources")] = DictionaryObject(
-        {NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): img_ref})}
-    )
-    content = DecodedStreamObject()
-    content.set_data(f"q {w_pt:.4f} 0 0 {h_pt:.4f} 0 0 cm /Im0 Do Q\n".encode())
-    page[NameObject("/Contents")] = pdf._add_object(content.flate_encode(level=9))  # pyright: ignore[reportPrivateUsage]
-
-
 def _pdf_escape(s: str) -> bytes:
     """Encode `s` for a PDF WinAnsiEncoding text string literal, normalizing common Unicode punctuation and checkbox glyphs."""
     s = (
@@ -350,7 +319,7 @@ def add_mono1_page(
     if lines:
         fref = font_ref if font_ref is not None else _helvetica_ref(pdf)
         resources[NameObject("/Font")] = DictionaryObject({NameObject("/F1"): fref})
-        leading = max(6.0, min(11.0, (h_pt - 72.0) / len(lines)))
+        leading = min(11.0, max(1.0, (h_pt - 72.0) / len(lines)))
         stream += f"BT /F1 8 Tf 3 Tr {leading:.2f} TL 36 {h_pt - 36:.2f} Td\n".encode()
         for idx, ln in enumerate(lines):
             esc = _pdf_escape(ln)
@@ -374,6 +343,9 @@ def add_scan_page(
     """The page as drawn, with its text under it."""
     ocr = files.ocr_pdf(book_id, p.id)
     png = files.page_png(book_id, p.id)
+    if handwritten and os.path.isfile(png):
+        add_mono1_page(pdf, png, dpi, p.text, font_ref)
+        return
     if os.path.isfile(ocr) and os.path.getsize(ocr) > 0:
         for pg in PdfReader(ocr).pages:
             added = pdf.add_page(pg)
@@ -388,9 +360,6 @@ def add_scan_page(
                 if got_w > 0 and got_h > 0 and (abs(got_w - want_w) > 1.0 or abs(got_h - want_h) > 1.0):
                     added.scale_to(want_w, want_h)
     elif os.path.isfile(png):
-        if handwritten:
-            add_mono1_page(pdf, png, dpi, p.text, font_ref)
-            return
         one = files.path(book_id, "export", ".page.pdf")
         with Image.open(png) as im:
             small = smaller(im)

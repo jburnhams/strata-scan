@@ -213,6 +213,7 @@ def test_book_mode_api(api, tmp_path):
     assert r.status_code == 201
     book_id = r.json()["id"]
     assert r.json()["mode"] == "handwritten"
+    done(api, book_id)
 
     patched = api.patch(f"/api/books/{book_id}", json={"mode": "printed"})
     assert patched.status_code == 200
@@ -227,3 +228,12 @@ def test_book_mode_api(api, tmp_path):
             data={"mode": "invalid"},
         )
     assert bad_up.status_code == 422
+
+    with open(src, "rb") as f:
+        ok_up = api.post(
+            "/api/books/upload",
+            files={"file": ("notes.pdf", f, "application/pdf")},
+            data={"mode": "handwritten"},
+        )
+    assert ok_up.status_code == 201
+    assert ok_up.json()["mode"] == "handwritten"

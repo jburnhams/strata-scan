@@ -1,4 +1,4 @@
-"""Handwritten and mixed document transcription and 4-bit grayscale output (handwriting.py)."""
+"""Handwritten and mixed document transcription and 1-bit monochrome output (handwriting.py)."""
 
 import numpy as np
 from PIL import Image
@@ -17,6 +17,7 @@ def test_transcribe_params_temperature_only_for_local():
 def test_clean_reply_strips_markdown_fence():
     assert handwriting.clean_reply("```markdown\n# Note\n\n- [x] Yes\n```") == "# Note\n\n- [x] Yes"
     assert handwriting.clean_reply("```\nPlain\n```") == "Plain"
+    assert handwriting.clean_reply("```\n```") == ""
     assert handwriting.clean_reply("  Just text  \n") == "Just text"
 
 
@@ -43,37 +44,6 @@ def test_transcribe_and_ocr_record():
         "blocks": [],
         "unread": [],
     }
-
-
-def test_to_gray4_and_save_gray4_png(tmp_path):
-    """Paper maps to pure white (255), shaded boxes to mid-gray, ink to pure black (0), and all values stay in the 16 4-bit levels."""
-    # Gray paper (~195) with a shaded box (~155) and dark ink (~40).
-    img = np.full((400, 320, 3), 195, dtype=np.uint8)
-    img[80:180, 40:280] = 155  # shaded form box (~0.79 of paper)
-    img[240:260, 60:260] = 40  # dark ink (~0.20 of paper)
-
-    q = handwriting.to_gray4(img)
-    assert q.shape == (400, 320)
-    assert set(np.unique(q).tolist()) <= {i * 17 for i in range(16)}
-    # Paper margin -> pure white
-    assert int(np.median(q[10:50, 10:310])) == 255
-    # Shaded box -> mid-gray (strictly between black and white)
-    shaded = int(np.median(q[100:160, 80:240]))
-    assert 102 <= shaded <= 221
-    # Ink -> pure black
-    assert int(np.median(q[245:255, 80:240])) == 0
-
-    out = str(tmp_path / "page.png")
-    handwriting.save_gray4_png(out, q)
-    with Image.open(out) as saved:
-        assert saved.mode == "P"
-        assert saved.size == (320, 400)
-        restored = np.asarray(saved.convert("L"), dtype=np.uint8)
-    assert np.array_equal(restored, q)
-
-    # Tiny image fast-path still quantizes cleanly to 4-bit levels.
-    tiny = np.full((8, 8, 3), 128, dtype=np.uint8)
-    assert set(np.unique(handwriting.to_gray4(tiny)).tolist()) <= {i * 17 for i in range(16)}
 
 
 def test_to_mono1_and_save_mono1_png(tmp_path):

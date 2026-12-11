@@ -107,8 +107,9 @@ def find_streaks(img: Image) -> list[tuple[int, int]]:
     h, w = img.shape[:2]
     if w < 2 * STREAK_RAD + 5 or h < 20:
         return []
-    f = img.astype(np.float32) if img.ndim == 3 else img[:, :, None].astype(np.float32)
-    col_mean = np.asarray(f.mean(axis=0), dtype=np.float32)  # (W, C)
+    # Compute column means directly from uint8 without copying the full scan to float32 (avoids ~400 MB spikes at 600 dpi).
+    raw_mean = np.asarray(img.mean(axis=0, dtype=np.float32), dtype=np.float32)
+    col_mean = raw_mean if raw_mean.ndim == 2 else raw_mean.reshape(w, 1)  # (W, C)
     c = col_mean.shape[1]
     pad = np.empty((w + 2 * STREAK_RAD, c), dtype=np.float32)
     pad[:STREAK_RAD] = col_mean[0]
@@ -144,12 +145,15 @@ def find_streaks(img: Image) -> list[tuple[int, int]]:
         while x1 < w - 5 and x1 - x0 + 1 < STREAK_MAX_WIDTH and float(diff[x1 + 1]) >= STREAK_SHOULDER:
             x1 += 1
         peak_x = x0 + argbest([float(v) for v in diff[x0 : x1 + 1]])
-        nb = 0.5 * (f[:, x0 - 1, :] + f[:, x1 + 1, :])
+        left_col = img[:, x0 - 1].astype(np.float32).reshape(h, -1)
+        right_col = img[:, x1 + 1].astype(np.float32).reshape(h, -1)
+        peak_col = img[:, peak_x].astype(np.float32).reshape(h, -1)
+        nb = 0.5 * (left_col + right_col)
         non_black = nb.max(axis=1) >= 20.0
         top_nb, bot_nb = non_black[:half], non_black[half:]
         if int(top_nb.sum()) < 10 or int(bot_nb.sum()) < 10:
             continue
-        bright = (f[:, peak_x, :] - nb).max(axis=1) > 8.0
+        bright = (peak_col - nb).max(axis=1) > 8.0
         all_frac = float(bright[non_black].mean())
         top_frac = float(bright[:half][top_nb].mean())
         bot_frac = float(bright[half:][bot_nb].mean())

@@ -470,7 +470,7 @@ class Runner:
                 turns[scan.id] = res[0]
             elif self.osd is not None:
                 unsure.append(scan)
-        vlm_model = settings.correct_model()
+        vlm_model = settings.correct_model() or settings.handwriting_model()
         if mode == "handwritten" and unsure and self.run_model is not None and vlm_model is not None:
             # Tesseract OSD could not tell on a handwritten document (pure handwriting has no printed text for OSD): fall back to a VLM
             # on the scan preview. Printed books skip this so blank pages, covers and engravings do not make unnecessary VLM calls.
@@ -620,7 +620,7 @@ class Runner:
                     raise StageError(str(e)) from e
                 img = read_image(png)
                 rec = handwriting.ocr_record(text, model, img.shape[1], img.shape[0])
-                files.remove(files.rebuilt_pdf(p.book_id, p.id))
+                files.remove(files.ocr_pdf(p.book_id, p.id), files.rebuilt_pdf(p.book_id, p.id))
                 with store.session() as s:
                     row = s.get(Page, p.id)
                     if row is None:
@@ -771,6 +771,9 @@ class Runner:
 
     def stage_rebuild(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
         with store.session() as s:
+            book = s.get(Book, book_id)
+            if book is not None and book.mode == "handwritten":
+                raise StageError("handwritten documents are not set in type; export book.pdf directly")
             # every page but a skipped one: the only scans a finished book keeps are its pictures and patterns (Jonathan, 2026-11-26)
             q = select(Page).where(Page.book_id == book_id, Page.kind != "skip")
             if pages is not None:

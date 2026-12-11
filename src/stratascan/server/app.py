@@ -375,7 +375,15 @@ def create_app(runner: pipeline.Runner | None = None, migrate: bool = True) -> F
             if ch.mode is not None:
                 if ch.mode not in MODES:
                     raise HTTPException(422, f"mode must be one of {', '.join(MODES)}")
-                b.mode = ch.mode
+                if ch.mode != b.mode:
+                    busy(b)
+                    b.mode = ch.mode
+                    # Mode changes how pages are rendered and exported: invalidate rendered pages and cached PDFs.
+                    pids = list(s.scalars(select(Page.id).where(Page.book_id == book_id)))
+                    for pid in pids:
+                        files.remove(files.ocr_pdf(book_id, pid), files.rebuilt_pdf(book_id, pid))
+                    for pg in s.scalars(select(Page).where(Page.book_id == book_id)):
+                        pg.rendered = False
         return get_book(book_id)
 
     @app.delete("/api/books/{book_id}")
