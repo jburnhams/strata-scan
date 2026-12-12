@@ -133,6 +133,7 @@ def test_enhance_photo_front_back_and_detail(tmp_path: Path) -> None:
         str(out),
         context_model="small",
         detail_model="flux3-klein",
+        target_long_side=None,
         classify=lambda p, m: {
             "side": "front",
             "era": "1980s",
@@ -142,6 +143,7 @@ def test_enhance_photo_front_back_and_detail(tmp_path: Path) -> None:
         },
         colour=lambda p: (1.06, 1.0, 0.94),
         detail=fake_detail,
+        upscale_detail=None,
     )
     assert info_front["skipped"] is False
     assert info_front["detail_model"] == "flux3-klein"
@@ -199,6 +201,7 @@ def test_stage_enhance_and_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             out,
             context_model="small",
             use_colour_estimate=False,
+            target_long_side=None,
             classify=lambda p, m: {
                 "side": "back" if is_back else "front",
                 "medium": "handwritten_back" if is_back else "colour_print",
@@ -355,6 +358,7 @@ def test_photo_back_metadata_pairing_filenames_and_png_embedding(
             context_model="small",
             back_model=kw.get("back_model"),
             use_colour_estimate=False,
+            target_long_side=None,
             classify=lambda p, m: {
                 "side": "back" if is_back else "front",
                 "medium": "handwritten_back" if is_back else "colour_print",
@@ -428,3 +432,51 @@ def test_camera_mode_retries_on_low_confidence(tmp_path: Path) -> None:
         assert page.ocr is not None
         assert page.ocr["corner_model"] == "medium"
         assert float(page.confidence) >= 0.75
+
+
+def test_enhance_auto_upscale_nomos_detail_and_grain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "lowres.png"
+    out = tmp_path / "enhanced_4k.png"
+    _write_photo(src)
+
+    # Verify models_upscale wrapper
+    up_file = tmp_path / "up.png"
+    _write_photo(up_file)
+    monkeypatch.setattr(enhance.sm, "run", lambda role, params, **kw: {"path": str(up_file)})
+    assert enhance.models_upscale(str(src), 256, 192, str(up_file)) == str(up_file)
+
+    upscale_calls: list[tuple[int, int]] = []
+
+    def fake_detail(in_path: str, model: str, out_path: str) -> str:
+        img = cv2.imread(in_path, cv2.IMREAD_COLOR)
+        assert img is not None
+        # Return smaller FLUX-like detail image (half size) to trigger AI upscale before blend
+        small = cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2), interpolation=cv2.INTER_AREA)
+        cv2.imwrite(out_path, small)
+        return out_path
+
+    def fake_upscale(in_path: str, w: int, h: int, out_path: str) -> str:
+        upscale_calls.append((w, h))
+        img = cv2.imread(in_path, cv2.IMREAD_COLOR)
+        assert img is not None
+        cv2.imwrite(out_path, cv2.resize(img, (w, h), interpolation=cv2.INTER_LANCZOS4))
+        return out_path
+
+    info = enhance.enhance_photo(
+        str(src),
+        str(out),
+        context_model=None,
+        use_colour_estimate=False,
+        detail_model="flux3-klein",
+        target_long_side=256,
+        upscale_min_ratio=1.6,
+        grain_target_sigma=1.4,
+        detail=fake_detail,
+        upscale_detail=fake_upscale,
+    )
+    assert info["upscale_ratio"] == pytest.approx(2.0, abs=1e-3)
+    assert info["detail_upscaled"] is True
+    assert upscale_calls == [(256, 192)]
+    res_img = cv2.imread(str(out), cv2.IMREAD_COLOR)
+    assert res_img is not None
+    assert res_img.shape[:2] == (192, 256)
