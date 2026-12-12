@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.12'",
@@ -1400,7 +1400,7 @@ wheels = [
 
 [[package]]
 name = "strata-python"
-version = "0.2.29"
+version = "0.7.10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastapi" },
@@ -1409,9 +1409,9 @@ dependencies = [
     { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "uvicorn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cd/86/1a898e0cd86312f5acdc19b17e50f9ce5c19a2e4c9f489936c5c1ebd8b9e/strata_python-0.2.29.tar.gz", hash = "sha256:777152896c4a03f32751e7003068455bec26368057b4a6f86f235de948e51d5d", size = 353959, upload-time = "2026-11-28T21:20:04.795Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e6/06/b6953f7bedce728a1461877852cb564fb90ba114fb0cdcdc8724012eb912/strata_python-0.7.10.tar.gz", hash = "sha256:6d6103dc1ef89ce41e8c68d3e72bfc2b83bd904c0b0ebb9aa8e794bedd8c8038", size = 709944, upload-time = "2026-12-12T00:17:56.837Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8d/17/d3674979893f3940c3033ec5e0a63ec7ed86770a3f792df5cd27259925c6/strata_python-0.2.29-py3-none-any.whl", hash = "sha256:e0f192bd1fcc16116cce702479eb57adae94558c6510250183707c441c2a2577", size = 247334, upload-time = "2026-11-28T21:20:03.349Z" },
+    { url = "https://files.pythonhosted.org/packages/18/b4/9ee922b38062d0bd9ecec3213117e393a8bf681003e8de10b6afd9b6a478/strata_python-0.7.10-py3-none-any.whl", hash = "sha256:0557cdc5eb647c94b4d9b70314b0437cafb3a80a2b9644fe4dec3eb1bb6b2a82", size = 484113, upload-time = "2026-12-12T00:17:55.033Z" },
 ]
 
 [package.optional-dependencies]
@@ -1430,6 +1430,11 @@ dev = [
     { name = "ruff" },
     { name = "ty" },
 ]
+vision = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "opencv-python-headless" },
+]
 
 [[package]]
 name = "strata-scan"
@@ -1443,7 +1448,7 @@ dependencies = [
     { name = "pypdf" },
     { name = "pypdfium2" },
     { name = "python-multipart" },
-    { name = "strata-python", extra = ["db"] },
+    { name = "strata-python", extra = ["db", "vision"] },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 
@@ -1462,7 +1467,7 @@ requires-dist = [
     { name = "pypdf", specifier = ">=7.1.0" },
     { name = "pypdfium2", specifier = ">=5.15.2" },
     { name = "python-multipart", specifier = ">=0.0.33" },
-    { name = "strata-python", extras = ["db"], specifier = ">=0.2.28,<0.3" },
+    { name = "strata-python", extras = ["db", "vision"], specifier = ">=0.7.10,<0.8" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 
