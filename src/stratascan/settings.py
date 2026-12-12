@@ -48,7 +48,7 @@ SETTINGS = Settings(
         Setting("layout", default="claude-haiku-5-5-api", normalise=model_or_off),
         Setting("layout_fallback", default="claude-opus-5-5-api", normalise=model_or_off),
         Setting("handwriting", default="claude-sonnet-5-5-api", normalise=model_or_off),
-        Setting("orient", default="small", normalise=model_or_off),
+        Setting("orient", default="decide", normalise=model_or_off),
         Setting("enhance_context", default="decide", normalise=model_or_off),
         Setting("enhance_detail", default="off", normalise=model_or_off),
     ],
@@ -107,7 +107,7 @@ def handwriting_model() -> str | None:
 
 
 def orient_model() -> str | None:
-    """The vision-language model or model group (default `small`) that detects right-angle orientation, or None when off."""
+    """The model, group or `decide` (default) that detects right-angle orientation, or None when off."""
     v = str(SETTINGS.get("orient"))
     return None if v == "off" else v
 

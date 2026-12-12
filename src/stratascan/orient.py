@@ -35,6 +35,28 @@ PHOTO_VLM_PROMPT = (
     "Look at this scanned photograph or handwritten photograph back. Which clockwise rotation (0, 90, 180, or 270 degrees) "
     "makes the photograph or handwriting right-side up? Answer with ONLY a single number: 0, 90, 180, or 270."
 )
+# The `decide` role is asked where the top of the scene now is, not which turn fixes it: the eval (strata-models docs
+# `evals/2026-12-12-decide-orient-top.md`, 504 turned scans) found every model confuses the two quarter turns when asked for the turn.
+DECIDE_MODEL = "decide"
+DECIDE_QUESTION = (
+    "Look at where the top of the scene is now: where is the sky, the top of the page or the top of the head? Is the picture "
+    "the right way up, or is it turned so that the top of the scene is at another edge?"
+)
+DECIDE_OPTIONS = [
+    {"id": "top", "label": "the top of the scene is at the top edge: the picture is the right way up"},
+    {
+        "id": "right",
+        "label": "the top of the scene is at the right edge: the picture is turned a quarter turn clockwise",
+    },
+    {"id": "bottom", "label": "the top of the scene is at the bottom edge: the picture is upside down"},
+    {
+        "id": "left",
+        "label": "the top of the scene is at the left edge: the picture is turned a quarter turn anticlockwise",
+    },
+]
+# the clockwise turn that puts the top of the scene back at the top, by the edge it is at now
+TOP_TO_CW = {"top": 0, "right": 270, "bottom": 180, "left": 90}
+FALLBACK_MODEL = "small"  # the vision-language group asked when `decide` is unavailable
 _ANGLE_RE = re.compile(r"\b(0|90|180|270)\b")
 
 # (image path, dpi) -> (ccw turn in {0, 90, 180, -90}, confidence) or None when OSD could not tell
@@ -120,8 +142,48 @@ def parse_vlm_orient(text: str) -> int | None:
     return osd_to_ccw(int(m.group(1))) if m else None
 
 
+def decide_orient_params(path: str) -> dict[str, Any]:
+    """Parameters for strata-models' `decide` role: where the top of the scene is now (answered as an option id)."""
+    return {
+        "state": [{"id": "pic", "type": "image", "path": path}],
+        "questions": {"top": {"type": "choice", "instructions": DECIDE_QUESTION, "options": DECIDE_OPTIONS}},
+    }
+
+
+def parse_decide_orient(result: Any) -> int | None:
+    """The counter-clockwise turn from a `decide` answer to `decide_orient_params`, or None when it did not answer."""
+    try:
+        got = result["results"]["top"]
+        if got.get("status") != "ok":
+            return None
+        option = got["answer"]["option"]
+    except (KeyError, TypeError, AttributeError):
+        return None
+    cw = TOP_TO_CW.get(str(option))
+    return None if cw is None else osd_to_ccw(cw)
+
+
+def orient_call(path: str, model: str, *, prompt: str = VLM_PROMPT) -> tuple[str, dict[str, Any], str]:
+    """The `(role, params, model)` that asks for `path`'s orientation: `decide` for the model `decide`, else `vision-language`."""
+    if model == DECIDE_MODEL:
+        return "decide", decide_orient_params(path), DECIDE_MODEL
+    return "vision-language", vlm_orient_params(path, model, prompt=prompt), model
+
+
 def vlm_orient(path: str, run_model: layout.RunFn, model: str, *, prompt: str = VLM_PROMPT) -> int | None:
-    """Ask a vision-language model on strata-models which right-angle turn makes `path` upright. Returns CCW turn or None on failure."""
+    """Ask strata-models which right-angle turn makes `path` upright. Returns CCW turn or None on failure.
+
+    The model `decide` asks the `decide` role where the top of the scene is, and falls back to the `vision-language` group
+    (the app owns the fallback) when that role is unavailable or does not answer."""
+    if model == DECIDE_MODEL:
+        try:
+            turn = parse_decide_orient(run_model("decide", decide_orient_params(path), DECIDE_MODEL))
+        except layout.CallError as e:
+            log.warning("orientation decide call failed on %s: %s", path, e)
+            turn = None
+        if turn is not None:
+            return turn
+        return vlm_orient(path, run_model, FALLBACK_MODEL, prompt=prompt)
     try:
         ans = run_model("vision-language", vlm_orient_params(path, model, prompt=prompt), model)
     except layout.CallError as e:
