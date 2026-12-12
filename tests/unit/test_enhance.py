@@ -550,3 +550,129 @@ def test_enhance_auto_upscale_nomos_detail_and_grain(tmp_path: Path, monkeypatch
     assert not np.array_equal(res_img, nograin_img)
     diff_std = float(np.std(res_img.astype(np.float32) - nograin_img.astype(np.float32)))
     assert diff_std > 0.3
+
+
+def test_enhance_error_and_fallback_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "src.png"
+    out = tmp_path / "out.png"
+    _write_photo(src)
+
+    # _detail_dimensions on missing file returns None
+    assert enhance._detail_dimensions(str(tmp_path / "missing.png")) is None
+
+    # models_colour with invalid gain length returns None
+    monkeypatch.setattr(enhance.sm, "run", lambda role, params, **kw: {"gains": [1.0, 1.0]})
+    assert enhance.models_colour(str(src)) is None
+
+    # models_upscale error branches + same-path branch
+    monkeypatch.setattr(enhance.sm, "run", lambda role, params, **kw: {"path": str(tmp_path / "nope.png")})
+    with pytest.raises(RuntimeError, match="no file"):
+        enhance.models_upscale(str(src), 128, 96, str(tmp_path / "u.png"))
+
+    bad_file = tmp_path / "corrupt.png"
+    bad_file.write_bytes(b"not-a-png")
+    monkeypatch.setattr(enhance.sm, "run", lambda role, params, **kw: {"path": str(bad_file)})
+    with pytest.raises(RuntimeError, match="cannot read upscaled"):
+        enhance.models_upscale(str(src), 128, 96, str(tmp_path / "u2.png"))
+
+    same_file = tmp_path / "same.png"
+    _write_photo(same_file)
+    monkeypatch.setattr(enhance.sm, "run", lambda role, params, **kw: {"path": str(same_file)})
+    assert enhance.models_upscale(str(src), 128, 96, str(same_file)) == str(same_file)
+
+    # enhance_photo falls back gracefully when upscale_detail raises RuntimeError
+    def fake_detail(in_path: str, model: str, out_path: str) -> str:
+        img = cv2.imread(in_path, cv2.IMREAD_COLOR)
+        assert img is not None
+        cv2.imwrite(out_path, cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2), interpolation=cv2.INTER_AREA))
+        return out_path
+
+    def failing_upscale(in_path: str, w: int, h: int, out_path: str) -> str:
+        raise RuntimeError("nomos OOM")
+
+    info = enhance.enhance_photo(
+        str(src),
+        str(out),
+        context_model=None,
+        use_colour_estimate=False,
+        detail_model="flux3-klein",
+        target_long_side=256,
+        upscale_min_ratio=1.6,
+        detail=fake_detail,
+        upscale_detail=failing_upscale,
+    )
+    assert info["detail_model"] == "flux3-klein"
+    assert info["detail_upscaled"] is False
+
+    # enhance_photo when detail returns unreadable file skips detail blend
+    info2 = enhance.enhance_photo(
+        str(src),
+        str(tmp_path / "out2.png"),
+        context_model=None,
+        use_colour_estimate=False,
+        detail_model="flux3-klein",
+        target_long_side=None,
+        detail=lambda inp, m, outp: str(tmp_path / "missing_ai.png"),
+    )
+    assert info2["detail_model"] is None
+
+
+def test_camera_mode_rerender_hand_protection_and_fallback_error(tmp_path: Path) -> None:
+    settings.save({"data_dir": str(tmp_path / "data"), "orient": "off"})
+    img = np.full((300, 400, 3), (45, 75, 115), dtype=np.uint8)
+    quad = np.array([[40, 30], [360, 40], [380, 270], [20, 260]], dtype=np.int32)
+    cv2.fillConvexPoly(img, quad, (220, 215, 210))
+
+    with store.session() as s:
+        book = Book(title="Camera Edge Cases", source=str(tmp_path), mode="camera")
+        s.add(book)
+        s.flush()
+        sc = Scan(book_id=book.id, position=1, file="scans/0001.png", width=400, height=300, dpi=300)
+        s.add(sc)
+        s.flush()
+        book_id = book.id
+
+    scan_path = Path(files.book_dir(book_id)) / "scans" / "0001.png"
+    scan_path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(scan_path), img)
+
+    # First call returns low-confidence skewed corners; fallback raises -> keeps original gracefully
+    calls = {"n": 0}
+
+    def flaky_corners(path: str, model: str) -> dict[str, list[float]]:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("fallback unavailable")
+        return {"tl": [100, 100], "tr": [900, 130], "br": [600, 990], "bl": [50, 870]}
+
+    runner = pipeline.Runner(run_model=None, corners=flaky_corners)
+    runner.run(pipeline.Task(book_id, ("detect",)))
+    assert calls["n"] == 2
+
+    # Re-running detect on non-hand scan replaces old page cleanly
+    runner.run(pipeline.Task(book_id, ("detect",)))
+    with store.session() as s:
+        page = s.query(Page).filter(Page.book_id == book_id).one()
+        page_id = page.id
+        # Mark page manually edited and unrendered -> re-render only path
+        page.hand = True
+        page.rendered = False
+
+    runner.run(pipeline.Task(book_id, ("detect",), (page_id,)))
+    with store.session() as s:
+        page = s.get(Page, page_id)
+        assert page is not None
+        assert page.rendered is True
+
+    # Full detect with all scans manually edited (hand) is a clean no-op
+    prev_calls = calls["n"]
+    runner.run(pipeline.Task(book_id, ("detect",)))
+    assert calls["n"] == prev_calls
+
+    # stage_enhance error recording when enhance_photo raises
+    err_runner = pipeline.Runner(enhance_photo=lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    err_runner.run(pipeline.Task(book_id, ("enhance",)))
+    with store.session() as s:
+        b = s.get(Book, book_id)
+        assert b is not None
+        assert "failed to enhance" in (b.error or "")
