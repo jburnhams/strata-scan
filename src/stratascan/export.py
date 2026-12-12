@@ -27,6 +27,7 @@ from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, IndirectObject, NameObject, NumberObject
 from sqlalchemy import select
+from strata_python import photo_meta
 
 from stratascan import files, store
 from stratascan.align import align
@@ -387,6 +388,14 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
     out_dir = os.path.dirname(files.export(book_id, "x"))
     shutil.rmtree(os.path.join(out_dir, "figures"), ignore_errors=True)
     os.makedirs(os.path.join(out_dir, "figures"))
+    is_photo = book.mode in ("photos", "camera")
+    shutil.rmtree(os.path.join(out_dir, "photos"), ignore_errors=True)
+    shutil.rmtree(os.path.join(out_dir, "enhanced"), ignore_errors=True)
+    any_enhanced = is_photo and any(os.path.isfile(files.enhanced_png(book_id, p.id)) for p in pages)
+    if is_photo:
+        os.makedirs(os.path.join(out_dir, "photos"))
+        if any_enhanced:
+            os.makedirs(os.path.join(out_dir, "enhanced"))
     head = f"# {book.title}\n\n" + (f"{book.author}\n\n" if book.author else "")
     md, txt = [head], [f"{book.title}\n"]
     pdf = PdfWriter()
@@ -395,6 +404,32 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
     any_rebuilt = any(os.path.isfile(files.rebuilt_pdf(book_id, p.id)) for p in pages)
     rebuilt = PdfWriter() if any_rebuilt else None
     for i, p in enumerate(pages, 1):
+        if is_photo:
+            enh_meta = cast("dict[str, Any]", (p.ocr or {}).get("enhance") or {})
+            raw_back = enh_meta.get("back")
+            back_meta = (
+                photo_meta.normalize_back_meta(cast("dict[str, Any]", raw_back)) if isinstance(raw_back, dict) else None
+            )
+            has_back = back_meta is not None and back_meta.has_content()
+            raw_side = cast("dict[str, Any]", enh_meta.get("context") or {}).get("side")
+            side = str(raw_side) if (has_back and raw_side in ("front", "back")) else None
+            photo_name = photo_meta.format_photo_filename(p.position, back_meta if has_back else None, side=side)
+            src_photo = files.page_png(book_id, p.id)
+            if os.path.isfile(src_photo):
+                dst_photo = os.path.join(out_dir, "photos", photo_name)
+                if has_back:
+                    photo_meta.write_photo_with_metadata(src_photo, dst_photo, back_meta, side=side)
+                else:
+                    shutil.copyfile(src_photo, dst_photo)
+            if any_enhanced:
+                enh = files.enhanced_png(book_id, p.id)
+                src_enh = enh if os.path.isfile(enh) else src_photo
+                if os.path.isfile(src_enh):
+                    dst_enh = os.path.join(out_dir, "enhanced", photo_name)
+                    if has_back:
+                        photo_meta.write_photo_with_metadata(src_enh, dst_enh, back_meta, side=side)
+                    else:
+                        shutil.copyfile(src_enh, dst_enh)
         pf = figs.get(p.id, [])
         for k, f in enumerate(pf, 1):
             src = files.figure_png(book_id, f.id)
@@ -431,6 +466,11 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
                 z.write(paths[n], n)
         for name in sorted(os.listdir(os.path.join(out_dir, "figures"))):
             z.write(os.path.join(out_dir, "figures", name), f"figures/{name}")
+        for sub in ("photos", "enhanced"):
+            sub_dir = os.path.join(out_dir, sub)
+            if os.path.isdir(sub_dir):
+                for name in sorted(os.listdir(sub_dir)):
+                    z.write(os.path.join(sub_dir, name), f"{sub}/{name}")
     tick(total, total)
     return paths
 

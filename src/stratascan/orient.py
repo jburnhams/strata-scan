@@ -31,6 +31,10 @@ VLM_PROMPT = (
     "Look at this scanned document page. Which clockwise rotation (0, 90, 180, or 270 degrees) makes the text "
     "right-side up and readable? Answer with ONLY a single number: 0, 90, 180, or 270."
 )
+PHOTO_VLM_PROMPT = (
+    "Look at this scanned photograph or handwritten photograph back. Which clockwise rotation (0, 90, 180, or 270 degrees) "
+    "makes the photograph or handwriting right-side up? Answer with ONLY a single number: 0, 90, 180, or 270."
+)
 _ANGLE_RE = re.compile(r"\b(0|90|180|270)\b")
 
 # (image path, dpi) -> (ccw turn in {0, 90, 180, -90}, confidence) or None when OSD could not tell
@@ -101,10 +105,11 @@ def tesseract_osd(path: str, dpi: int | None = None) -> tuple[int, float] | None
     return parse_osd(out.stdout)
 
 
-def vlm_orient_params(path: str, model: str | None = None) -> dict[str, Any]:
+def vlm_orient_params(path: str, model: str | None = None, *, prompt: str = VLM_PROMPT) -> dict[str, Any]:
     """Parameters for strata-models' `vision-language` role to detect right-angle orientation."""
-    params: dict[str, Any] = {"image": path, "prompt": VLM_PROMPT, "max_tokens": 16}
-    if model and not model.endswith("-api"):
+    # Reasoning/thinking models in the `small` group can spend 1000+ thinking tokens before emitting the answer.
+    params: dict[str, Any] = {"image": path, "prompt": prompt, "max_tokens": 4096}
+    if model and model not in ("small", "medium", "large") and not model.endswith("-api"):
         params["temperature"] = 0.0
     return params
 
@@ -115,10 +120,10 @@ def parse_vlm_orient(text: str) -> int | None:
     return osd_to_ccw(int(m.group(1))) if m else None
 
 
-def vlm_orient(path: str, run_model: layout.RunFn, model: str) -> int | None:
+def vlm_orient(path: str, run_model: layout.RunFn, model: str, *, prompt: str = VLM_PROMPT) -> int | None:
     """Ask a vision-language model on strata-models which right-angle turn makes `path` upright. Returns CCW turn or None on failure."""
     try:
-        ans = run_model("vision-language", vlm_orient_params(path, model), model)
+        ans = run_model("vision-language", vlm_orient_params(path, model, prompt=prompt), model)
     except layout.CallError as e:
         log.warning("orientation VLM fallback failed on %s: %s", path, e)
         return None

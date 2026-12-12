@@ -44,10 +44,13 @@ from typing import Any, cast
 import cv2
 import numpy as np
 from sqlalchemy import delete, func, select, update
+from strata_python import photo_meta
+from strata_python import scan as scanlib
 from strata_python.clients import models as sm
 
 from stratascan import (
     ahead,
+    enhance,
     export,
     figures,
     files,
@@ -69,6 +72,7 @@ from stratascan.db.models import Book, Figure, Page, Scan
 
 log = logging.getLogger("stratascan")
 APP = "strata-scan"
+PHOTO_MODES = ("photos", "camera")
 STAGES = ("import", "detect", "read", "export")  # a whole book
 ALL_STAGES = (
     "import",
@@ -76,8 +80,9 @@ ALL_STAGES = (
     "read",
     "rebuild",
     "pictures",
+    "enhance",
     "export",
-)  # with the ones only done when asked (rebuild: minutes and cents a page; pictures: a model call a picture)
+)  # with the ones only done when asked (rebuild: minutes and cents a page; pictures: a model call a picture; enhance: period-faithful photo enhance)
 # (page png, pdf to write, languages, the scan's dpi) -> the ocr role's answer. The dpi matters twice: Tesseract sizes type by it, and the
 # PDF page it writes is the picture's pixels at that dpi (without it a 500 dpi page came out as a 1 m tall PDF page).
 OcrFn = Callable[[str, str, str, int], dict[str, Any]]
@@ -193,12 +198,18 @@ class Runner:
         reread: RereadFn | None = models_reread,
         run_model: layout.RunFn | None = layout.models_run,
         osd: orient.OsdFn | None = orient.tesseract_osd,
+        enhance_photo: Callable[..., dict[str, Any]] = enhance.enhance_photo,
+        corners: enhance.CornersFn = enhance.models_corners,
+        read_back: enhance.BackFn = enhance.models_read_back,
     ) -> None:
         self.ocr = ocr
         self.correct: CorrectFn | None = correct
         self.reread = reread
         self.run_model: layout.RunFn | None = run_model  # None: no layout (tests)
         self.osd: orient.OsdFn | None = osd
+        self.enhance_photo = enhance_photo
+        self.corners = corners
+        self.read_back = read_back
         self._q: deque[Task] = deque()
         self._cv = threading.Condition()
         self._busy = False
@@ -444,6 +455,12 @@ class Runner:
                 scans = [x for x in scans if x.id in wanted]
         if not scans:
             raise StageError("the book has no scans: import it first")
+        if mode == "photos":
+            self._detect_photos(book_id, scans, hand, re_render_only=pages is not None)
+            return
+        if mode == "camera":
+            self._detect_camera(book_id, scans, hand, re_render_only=pages is not None)
+            return
         last = max(x.position for x in scans)
 
         guesses: dict[int, tuple[list[geometry.PageGuess], tuple[int, int]]] = {}
@@ -470,7 +487,7 @@ class Runner:
                 turns[scan.id] = res[0]
             elif self.osd is not None:
                 unsure.append(scan)
-        vlm_model = settings.correct_model() or settings.handwriting_model()
+        vlm_model = settings.orient_model()
         if mode == "handwritten" and unsure and self.run_model is not None and vlm_model is not None:
             # Tesseract OSD could not tell on a handwritten document (pure handwriting has no printed text for OSD): fall back to a VLM
             # on the scan preview. Printed books skip this so blank pages, covers and engravings do not make unnecessary VLM calls.
@@ -555,6 +572,283 @@ class Runner:
         if errors:
             self._progress(book_id, error=f"{len(errors)} scan(s) failed: {errors[0]}")
 
+    def _detect_photos(self, book_id: int, scans: list[Scan], hand: set[int], *, re_render_only: bool = False) -> None:
+        """Crop full-bed photo scans, pair duplicate rotated passes visually (preserving front/back adjacency), merge with
+        streak & dust/hair masking, orient upright via strata-models' vision-language role, and render clean raw PNGs."""
+        if re_render_only:
+            with store.session() as s:
+                scan_ids = [sc.id for sc in scans]
+                todo = list(s.scalars(select(Page).where(Page.book_id == book_id, Page.scan_id.in_(scan_ids))))
+            errors = self._each(book_id, todo, lambda p: render(p))
+            if errors:
+                self._progress(book_id, error=f"{len(errors)} photo(s) failed: {errors[0]}")
+            return
+
+        # Protect secondary scans paired with any manually edited photo page
+        protected = set(hand)
+        if protected:
+            with store.session() as s:
+                for p in s.scalars(select(Page).where(Page.book_id == book_id, Page.scan_id.in_(protected))):
+                    paired_id = (p.ocr or {}).get("paired_scan_id")
+                    if isinstance(paired_id, int):
+                        protected.add(paired_id)
+
+        active = [sc for sc in scans if sc.id not in protected]
+        if not active:
+            return
+
+        crops: dict[int, scanlib.PhotoCrop] = {}
+
+        def crop_one(sc: Scan) -> None:
+            path = os.path.join(files.book_dir(book_id), sc.file)
+            crops[sc.id] = scanlib.crop_scanned_photo(read_image(path))
+
+        errors = self._each(book_id, active, crop_one)
+        cropped_scans = [sc for sc in active if sc.id in crops]
+        if not cropped_scans:
+            if errors:
+                self._progress(book_id, error=f"{len(errors)} scan(s) failed: {errors[0]}")
+            return
+
+        pairs = scanlib.pair_rotated_scans([crops[sc.id].image for sc in cropped_scans])
+        merged_by_idx: dict[int, tuple[geometry.Image, dict[str, Any]]] = {}
+
+        def merge_one(idx_pair: tuple[int, scanlib.ScanPair]) -> None:
+            idx, pair = idx_pair
+            primary = cropped_scans[pair.primary]
+            ca = crops[primary.id]
+            if pair.secondary is not None:
+                secondary = cropped_scans[pair.secondary]
+                cb = crops[secondary.id]
+                res = scanlib.align_and_merge_scans(
+                    ca.image, ca.streak_mask, cb.image, cb.streak_mask, affine=pair.affine
+                )
+                meta: dict[str, Any] = {
+                    "mode": "photos",
+                    "paired_scan_id": secondary.id,
+                    "inliers": pair.inliers,
+                    "inpainted_pixels": res.inpainted_pixels,
+                    "outlier_pixels_a": res.outlier_pixels_a,
+                    "outlier_pixels_b": res.outlier_pixels_b,
+                    "ecc_correlation": res.ecc_correlation,
+                }
+                merged_by_idx[idx] = (res.image, meta)
+            else:
+                repaired = scanlib.remove_streaks(ca.image, ca.streaks)
+                merged_by_idx[idx] = (
+                    repaired,
+                    {"mode": "photos", "paired_scan_id": None, "inliers": 0},
+                )
+
+        errors += self._each(book_id, list(enumerate(pairs)), merge_one)
+        crops.clear()  # release full-resolution raw crops before DB/orient/render
+
+        # Only delete and replace pages for scans that succeeded, preserving existing pages on failure
+        replaced_scan_ids: set[int] = set()
+        for idx, pair in enumerate(pairs):
+            if idx not in merged_by_idx:
+                continue
+            replaced_scan_ids.add(cropped_scans[pair.primary].id)
+            if pair.secondary is not None:
+                replaced_scan_ids.add(cropped_scans[pair.secondary].id)
+
+        created_ids: list[int] = []
+        with store.session() as s:
+            if replaced_scan_ids:
+                old = list(
+                    s.scalars(select(Page.id).where(Page.book_id == book_id, Page.scan_id.in_(replaced_scan_ids)))
+                )
+                s.execute(delete(Page).where(Page.book_id == book_id, Page.scan_id.in_(replaced_scan_ids)))
+                for pid in old:
+                    files.remove(
+                        files.page_png(book_id, pid),
+                        files.merged_png(book_id, pid),
+                        files.enhanced_png(book_id, pid),
+                        files.preview(book_id, "page", pid),
+                        files.preview(book_id, "thumb", pid),
+                        files.ocr_pdf(book_id, pid),
+                        files.rebuilt_pdf(book_id, pid),
+                    )
+            for idx, pair in enumerate(pairs):
+                if idx not in merged_by_idx:
+                    continue
+                img, meta = merged_by_idx.pop(idx)
+                primary = cropped_scans[pair.primary]
+                h, w = int(img.shape[0]), int(img.shape[1])
+                p = Page(
+                    book_id=book_id,
+                    scan_id=primary.id,
+                    position=primary.position,
+                    side="single",
+                    angle=0.0,
+                    crop_x=0,
+                    crop_y=0,
+                    crop_w=w,
+                    crop_h=h,
+                    confidence=0.95 if pair.secondary is not None else 0.8,
+                    kind="picture",
+                    ocr=meta,
+                )
+                s.add(p)
+                s.flush()
+                cv2.imwrite(files.merged_png(book_id, p.id), img)
+                write_jpeg(files.preview(book_id, "page", p.id), img, files.PREVIEW)
+                created_ids.append(p.id)
+
+        renumber(book_id)
+        self._orient_and_render_photos(book_id, created_ids, errors)
+
+    def _detect_camera(self, book_id: int, scans: list[Scan], hand: set[int], *, re_render_only: bool = False) -> None:
+        """Phone/camera pictures of physical prints (`mode='camera'`): locate print corners via `photo-corners-v1`,
+        perspective-rectify + LSD-snap via `strata_python.scan.rectify_photo_quad`, orient upright, and render."""
+        if re_render_only:
+            with store.session() as s:
+                todo = list(s.scalars(select(Page).where(Page.book_id == book_id, Page.rendered.is_(False))))
+            errors = self._each(book_id, todo, lambda p: render(p))
+            if errors:
+                self._progress(book_id, error=f"{len(errors)} photo(s) failed: {errors[0]}")
+            return
+
+        # Protect secondary scans paired with any manually edited photo page
+        protected = set(hand)
+        if protected:
+            with store.session() as s:
+                for p in s.scalars(select(Page).where(Page.book_id == book_id, Page.scan_id.in_(protected))):
+                    paired_id = (p.ocr or {}).get("paired_scan_id")
+                    if isinstance(paired_id, int):
+                        protected.add(paired_id)
+
+        active = [sc for sc in scans if sc.id not in protected]
+        if not active:
+            return
+        corner_model = settings.orient_model() or "small"
+        rectified: dict[int, tuple[geometry.Image, dict[str, Any]]] = {}
+
+        def rectify_one(sc: Scan) -> None:
+            src = os.path.join(files.book_dir(book_id), sc.file)
+            img = read_image(src)
+            corners_norm = self.corners(src, corner_model)
+            res = scanlib.rectify_photo_quad(img, corners_norm)
+            conf = float(getattr(res, "confidence", 0.9))
+            used_model = corner_model
+            if conf < 0.75:
+                fallback_model = "medium" if corner_model == "small" else "small"
+                try:
+                    retry_norm = self.corners(src, fallback_model)
+                    res_retry = scanlib.rectify_photo_quad(img, retry_norm)
+                    if float(getattr(res_retry, "confidence", 0.0)) > conf:
+                        res = res_retry
+                        conf = float(getattr(res_retry, "confidence", conf))
+                        used_model = fallback_model
+                except Exception:
+                    log.warning("camera corner fallback (%s) failed for scan %d", fallback_model, sc.id, exc_info=True)
+            rectified[sc.id] = (
+                res.image,
+                {
+                    "mode": "camera",
+                    "corners": [list(c) for c in res.corners],
+                    "snapped_sides": list(res.snapped_sides),
+                    "confidence": round(conf, 3),
+                    "corner_model": used_model,
+                },
+            )
+
+        errors = self._each(book_id, active, rectify_one)
+        created_ids: list[int] = []
+        succeeded_ids = list(rectified)
+        with store.session() as s:
+            if succeeded_ids:
+                old = list(s.scalars(select(Page.id).where(Page.book_id == book_id, Page.scan_id.in_(succeeded_ids))))
+                s.execute(delete(Page).where(Page.book_id == book_id, Page.scan_id.in_(succeeded_ids)))
+                for pid in old:
+                    files.remove(
+                        files.page_png(book_id, pid),
+                        files.merged_png(book_id, pid),
+                        files.enhanced_png(book_id, pid),
+                        files.preview(book_id, "page", pid),
+                        files.preview(book_id, "thumb", pid),
+                    )
+            for sc in active:
+                if sc.id not in rectified:
+                    continue
+                img, meta = rectified.pop(sc.id)
+                h, w = int(img.shape[0]), int(img.shape[1])
+                p = Page(
+                    book_id=book_id,
+                    scan_id=sc.id,
+                    position=sc.position,
+                    side="single",
+                    angle=0.0,
+                    crop_x=0,
+                    crop_y=0,
+                    crop_w=w,
+                    crop_h=h,
+                    confidence=float(meta.get("confidence", 0.9)),
+                    kind="picture",
+                    ocr=meta,
+                )
+                s.add(p)
+                s.flush()
+                cv2.imwrite(files.merged_png(book_id, p.id), img)
+                write_jpeg(files.preview(book_id, "page", p.id), img, files.PREVIEW)
+                created_ids.append(p.id)
+
+        renumber(book_id)
+        self._orient_and_render_photos(book_id, created_ids, errors)
+
+    def _orient_and_render_photos(self, book_id: int, created_ids: list[int], errors: list[str]) -> None:
+        vlm_model = settings.orient_model()
+        if created_ids and self.run_model is not None and vlm_model is not None:
+            orient_calls: list[ahead.Call] = (
+                [
+                    (
+                        "vision-language",
+                        orient.vlm_orient_params(
+                            files.preview(book_id, "page", pid), vlm_model, prompt=orient.PHOTO_VLM_PROMPT
+                        ),
+                        vlm_model,
+                    )
+                    for pid in created_ids
+                ]
+                if self.run_model is layout.models_run
+                else []
+            )
+            turns: dict[int, int] = {}
+            with self.queued_ahead(orient_calls):
+                orient_run = self.run_model
+
+                def ask_photo_orient(pid: int) -> None:
+                    if orient_run is None:
+                        return
+                    turn = orient.vlm_orient(
+                        files.preview(book_id, "page", pid), orient_run, vlm_model, prompt=orient.PHOTO_VLM_PROMPT
+                    )
+                    if turn is not None:
+                        turns[pid] = turn
+
+                self._each(book_id, created_ids, ask_photo_orient)
+
+            if turns:
+                with store.session() as s:
+                    for pid, turn in turns.items():
+                        if not turn:
+                            continue
+                        p = s.get(Page, pid)
+                        if p is None:
+                            continue
+                        nw, nh = geometry.rotated_size(p.crop_w, p.crop_h, float(turn))
+                        p.angle = float(turn)
+                        p.crop_x = 0
+                        p.crop_y = 0
+                        p.crop_w = nw
+                        p.crop_h = nh
+
+        with store.session() as s:
+            todo = list(s.scalars(select(Page).where(Page.book_id == book_id, Page.rendered.is_(False))))
+        errors += self._each(book_id, todo, lambda p: render(p))
+        if errors:
+            self._progress(book_id, error=f"{len(errors)} photo(s) failed: {errors[0]}")
+
     def stage_read(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
         with store.session() as s:
             book = s.get(Book, book_id)
@@ -566,6 +860,13 @@ class Runner:
             todo = list(s.scalars(q))
         if not todo:
             raise StageError("the book has no pages: find them first")
+        if mode in PHOTO_MODES:
+            unrendered = [p for p in todo if not p.rendered]
+            if unrendered:
+                errors = self._each(book_id, unrendered, lambda p: render(p))
+                if errors:
+                    self._progress(book_id, error=f"{len(errors)} photo(s) failed: {errors[0]}")
+            return
         if mode == "handwritten":
             self._read_handwritten(book_id, todo)
             return
@@ -774,6 +1075,8 @@ class Runner:
             book = s.get(Book, book_id)
             if book is not None and book.mode == "handwritten":
                 raise StageError("handwritten documents are not set in type; export book.pdf directly")
+            if book is not None and book.mode in PHOTO_MODES:
+                raise StageError("scanned photos are not set in type; export photos directly")
             # every page but a skipped one: the only scans a finished book keeps are its pictures and patterns (Jonathan, 2026-11-26)
             q = select(Page).where(Page.book_id == book_id, Page.kind != "skip")
             if pages is not None:
@@ -1495,6 +1798,85 @@ class Runner:
                 book_id, error=f"{len(errors)} of {len(need) + len(line)} pictures could not be done: {errors[0]}"
             )
 
+    def stage_enhance(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
+        """Period-faithful photo enhancement for `mode="photos"` books: classifies each photo via `photo-context-v1` (skipping backs),
+        applies black-pinned tone + partial WB + optional frequency-separated AI detail blend, writing `enhanced/<id>.png` while keeping
+        the raw merged scan untouched in `pages/<id>.png`."""
+        with store.session() as s:
+            book = s.get(Book, book_id)
+            if book is None:
+                return
+            if book.mode not in PHOTO_MODES:
+                raise StageError("enhance only applies to photo collections (mode='photos' or mode='camera')")
+            q = select(Page).where(Page.book_id == book_id, Page.kind != "skip").order_by(Page.position)
+            if pages is not None:
+                q = q.where(Page.id.in_(pages))
+            todo = list(s.scalars(q))
+        ctx_model = settings.enhance_context_model()
+        det_model = settings.enhance_detail_model()
+        back_model = (settings.orient_model() or "small") if (book.mode == "photos" and ctx_model is not None) else None
+
+        def one(page: Page) -> None:
+            src = files.page_png(book_id, page.id)
+            if not os.path.isfile(src):
+                return
+            out = files.enhanced_png(book_id, page.id)
+            info = self.enhance_photo(
+                src,
+                out,
+                context_model=ctx_model,
+                back_model=back_model,
+                detail_model=det_model,
+                read_back=self.read_back,
+            )
+            if info.get("skipped"):
+                files.remove(out)
+            with store.session() as s:
+                row = s.get(Page, page.id)
+                if row is not None:
+                    meta = dict(row.ocr or {})
+                    meta["enhance"] = info
+                    row.ocr = meta
+                    back_raw = info.get("back")
+                    if isinstance(back_raw, dict) and not row.text_edited:
+                        back_dict = cast("dict[str, Any]", back_raw)
+                        transcription = str(back_dict.get("transcription") or "").strip()
+                        if transcription:
+                            row.text = transcription
+
+        errors = self._each(book_id, todo, one, at_once=1 if det_model else None)
+        if book.mode == "photos":
+            self._pair_photo_backs(book_id)
+        if errors:
+            self._progress(book_id, error=f"{len(errors)} photo(s) failed to enhance: {errors[0]}")
+
+    def _pair_photo_backs(self, book_id: int) -> None:
+        """Propagate extracted handwriting metadata from each photo back onto its immediately preceding front photo."""
+        with store.session() as s:
+            ordered = list(
+                s.scalars(select(Page).where(Page.book_id == book_id, Page.kind != "skip").order_by(Page.position))
+            )
+            for idx in range(1, len(ordered)):
+                back_page = ordered[idx]
+                front_page = ordered[idx - 1]
+                back_enh = cast("dict[str, Any]", (back_page.ocr or {}).get("enhance") or {})
+                back_side = cast("dict[str, Any]", back_enh.get("context") or {}).get("side")
+                back_data_raw = back_enh.get("back")
+                if back_side != "back" or not isinstance(back_data_raw, dict):
+                    continue
+                back_data = cast("dict[str, Any]", back_data_raw)
+                if not photo_meta.normalize_back_meta(back_data).has_content():
+                    continue
+                front_ocr = dict(front_page.ocr or {})
+                front_enh = dict(cast("dict[str, Any]", front_ocr.get("enhance") or {}))
+                front_side = cast("dict[str, Any]", front_enh.get("context") or {}).get("side")
+                if front_side == "back":
+                    continue
+                front_enh["back"] = dict(back_data)
+                front_enh["back_source_page_id"] = back_page.id
+                front_ocr["enhance"] = front_enh
+                front_page.ocr = front_ocr
+
     def stage_export(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
         export.write_all(book_id, lambda d, t: self._progress(book_id, done=d, total=t))
 
@@ -1542,6 +1924,8 @@ def resume_from(stage: str) -> tuple[str, ...]:
         return ("rebuild", "export")
     if stage == "pictures":  # what was answered is kept beside each picture, so the stage picks up where it stopped
         return ("pictures",)
+    if stage == "enhance":
+        return ("enhance", "export")
     return STAGES[STAGES.index(stage) :] if stage in STAGES else ("detect", "read")
 
 
@@ -1647,9 +2031,13 @@ def render(page: Page) -> None:
         book = s.get(Book, page.book_id)
         mode = book.mode if book else "printed"
         src = os.path.join(files.book_dir(page.book_id), scan.file)
-    img = geometry.apply(
-        geometry.remove_streaks(read_image(src)), page.angle, (page.crop_x, page.crop_y, page.crop_w, page.crop_h)
-    )
+    merged_path = files.merged_png(page.book_id, page.id)
+    if mode in PHOTO_MODES and os.path.isfile(merged_path):
+        img = geometry.apply(read_image(merged_path), page.angle, (page.crop_x, page.crop_y, page.crop_w, page.crop_h))
+    else:
+        img = geometry.apply(
+            geometry.remove_streaks(read_image(src)), page.angle, (page.crop_x, page.crop_y, page.crop_w, page.crop_h)
+        )
     if mode == "handwritten":
         # handwritten/form scans are stored as crisp 1-bit monochrome (pure black ink on pure white paper, folded corners removed)
         img = handwriting.to_mono1(img)

@@ -2,6 +2,25 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-12-11
+
+**Period-faithful photo enhancement (`enhance`), phone/camera print rectification (`--mode camera`), and photo-back handwriting metadata**
+Added an optional `enhance` stage for `mode="photos"` and `mode="camera"` collections, perspective rectification for phone/camera pictures of physical prints, and automatic handwritten back transcription + paired filename/PNG/EXIF metadata embedding, delegating shared tonal/look/rectification/metadata logic to `strata-python` (`strata-python[db,vision]>=0.7.12,<0.8`).
+- `src/stratascan/enhance.py`: **new** — classifies each photo via `strata-models`' `decide` role by default (or `vision-language` `preset="photo-context-v1"` when configured with a VLM), skips photograph backs before colour estimation, reads handwritten photo backs via `vision-language` (`preset="photo-back-v1"`, `small` model group) without guessing dates, queries `colour-estimate` for gentle partial white balance, applies `strata_python.tone.plan_photo_enhance` + `apply_tone` (black-pinned shadow lift + chroma compensation + highlight recovery + gentle clarity + skin-protected vibrance + subtle period OKLab look), and optionally blends edge-gated detail from an `image-generate` model (`flux3-klein`, etc.) via `strata_python.tone.frequency_blend_detail` while retaining ~80% of real film grain; also provides `models_corners` (`preset="photo-corners-v1"`) for `mode="camera"`.
+- `src/stratascan/files.py`, `src/stratascan/settings.py`: **new** `enhanced_png(book_id, page_id)` (`books/<book>/enhanced/<page>.png`), keeping raw merged/rectified scans untouched in `pages/<id>.png`; **new** settings `enhance_context` (default `decide`, `STRATASCAN_ENHANCE_CONTEXT`) and `enhance_detail` (default `off`, `STRATASCAN_ENHANCE_DETAIL`).
+- `src/stratascan/pipeline.py`, `src/stratascan/export.py`: add `"camera"` mode (`_detect_camera` using `photo-corners-v1` + `strata_python.scan.rectify_photo_quad` with automatic low-confidence `< 0.75` fallback retry), add `"enhance"` to `ALL_STAGES` and `Runner.stage_enhance` (propagating photo-back handwriting metadata to its paired front photo), render edited/unrendered photo pages during `stage_read`, and export `export/photos/` + `export/enhanced/` with paired metadata-enriched filenames and lossless PNG/EXIF metadata via `strata_python.photo_meta`.
+- `pyproject.toml`, `tests/unit/test_enhance.py` (**new**), `tests/unit/test_settings.py`.
+
+**Scanned photos mode (`--mode photos`): crop, pair rotated passes, merge streaks/dust, and preserve front/back adjacency**
+Added a `photos` mode for batches of scanned photographs (including duplex fronts and backs scanned twice rotated 90° to defeat stuck scanner sensor pixels and dust/hairs). Common streak-detection, photo-cropping, rotated-pass pairing, and artifact-masked merging logic lives in `strata-python`'s `strata_python.scan` module (`strata-python[vision]`).
+- `src/stratascan/geometry.py`: delegate `find_streaks` and `remove_streaks` to `strata_python.scan` (removing duplicated streak-detection code) and use lossless `cv2.rotate` for exact right-angle rotations (0°/90°/180°/270°).
+- `src/stratascan/files.py`: **new** `merged_png(book_id, page_id)` (`books/<book>/merged/<page>.png`) storing the unrotated merged raw scan so manual rotation/crop adjustments never revert to a single streaky scan.
+- `src/stratascan/orient.py`, `src/stratascan/settings.py`: **new** `PHOTO_VLM_PROMPT`, optional `prompt` parameter and `max_tokens=4096` headroom for reasoning models on `vlm_orient_params` / `vlm_orient`, and `orient` setting defaulting to strata-models' `small` model group (`STRATASCAN_ORIENT`) so orientation uses the preferred free/cheapest model with automatic group fallback.
+- `src/stratascan/pipeline.py`: `stage_detect` handles `mode="photos"` (`_detect_photos`: crops each raw scan with `strata_python.scan.crop_scanned_photo`, visually pairs rotated duplicates with `pair_rotated_scans` while keeping earliest original order so fronts and backs remain adjacent, merges pairs with `align_and_merge_scans` or single-pass `remove_streaks`, asks strata-models for upright rotation in bulk, and renders); `stage_read` is a no-op for `mode="photos"`; `stage_rebuild` rejects `mode="photos"` cleanly; `render` reads `merged_png` when present.
+- `src/stratascan/export.py`: write merged raw photo PNGs to `export/photos/{position:03d}.png` (preserving adjacent front/back filenames) and include `photos/` in `book.zip`.
+- `src/stratascan/cli.py`, `src/stratascan/server/app.py`, `web/src/api.ts`: add `"photos"` to `MODES`, `--mode`, and `BookMode`.
+- `tests/unit/test_pipeline.py`, `tests/unit/test_cli.py`, `tests/unit/test_server.py`, `tests/unit/test_orient.py`, `README.md`, `AGENTS.md`.
+
 ## 2026-12-10
 
 **Right-angle orientation detection and handwritten/mixed document mode (branch `handwritten-documents`)**

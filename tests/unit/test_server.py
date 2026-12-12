@@ -215,6 +215,10 @@ def test_book_mode_api(api, tmp_path):
     assert r.json()["mode"] == "handwritten"
     done(api, book_id)
 
+    patched = api.patch(f"/api/books/{book_id}", json={"mode": "photos"})
+    assert patched.status_code == 200
+    assert patched.json()["mode"] == "photos"
+
     patched = api.patch(f"/api/books/{book_id}", json={"mode": "printed"})
     assert patched.status_code == 200
     assert patched.json()["mode"] == "printed"

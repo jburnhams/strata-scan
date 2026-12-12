@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 from numpy.typing import NDArray
+from strata_python import scan as scanlib
 
 Image = NDArray[np.uint8]
 WORK = 800  # long side of the shrunk picture the outline is found in: enough for a degree, fast on 4000 px scans
@@ -67,8 +68,15 @@ def gray(img: Image) -> Image:
 
 def rotate(img: Image, angle: float, fill: tuple[int, int, int] = (255, 255, 255)) -> Image:
     """`img` turned `angle` degrees counter-clockwise about its centre, the canvas grown so no corner is lost (new corners white)."""
-    if abs(angle) < 1e-6:
+    a = normalise_angle(angle)
+    if abs(a) < 1e-6:
         return img
+    if abs(a - 90.0) < 1e-6:
+        return u8(cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE))
+    if abs(a - 180.0) < 1e-6:
+        return u8(cv2.rotate(img, cv2.ROTATE_180))
+    if abs(a + 90.0) < 1e-6:
+        return u8(cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE))
     h, w = img.shape[:2]
     m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
     c, s = abs(m[0, 0]), abs(m[0, 1])
@@ -101,81 +109,13 @@ def apply(img: Image, angle: float, crop: tuple[int, int, int, int]) -> Image:
 def find_streaks(img: Image) -> list[tuple[int, int]]:
     """Exact-vertical bright streaks caused by stuck scanner sensor pixels, as inclusive `(x0, x1)` column spans.
 
-    Must run on the raw scan before any rotation: a stuck sensor pixel runs strictly vertically down the whole scan, brighter than its
-    left/right neighbours across non-black rows in both the top and bottom halves, while staying narrow (≤ `STREAK_MAX_WIDTH` px). A
-    horizontal median baseline ignores step edges (paper on a dark bed) and wide margins."""
-    h, w = img.shape[:2]
-    if w < 2 * STREAK_RAD + 5 or h < 20:
-        return []
-    # Compute column means directly from uint8 without copying the full scan to float32 (avoids ~400 MB spikes at 600 dpi).
-    raw_mean = np.asarray(img.mean(axis=0, dtype=np.float32), dtype=np.float32)
-    col_mean = raw_mean if raw_mean.ndim == 2 else raw_mean.reshape(w, 1)  # (W, C)
-    c = col_mean.shape[1]
-    pad = np.empty((w + 2 * STREAK_RAD, c), dtype=np.float32)
-    pad[:STREAK_RAD] = col_mean[0]
-    pad[STREAK_RAD : STREAK_RAD + w] = col_mean
-    pad[STREAK_RAD + w :] = col_mean[-1]
-    win = np.empty((2 * STREAK_RAD + 1, w, c), dtype=np.float32)
-    for i in range(2 * STREAK_RAD + 1):
-        win[i] = pad[i : i + w]
-    base = np.asarray(np.median(win, axis=0), dtype=np.float32)
-    diff = np.asarray((col_mean - base).max(axis=1), dtype=np.float32)
-    xs = np.nonzero(diff >= STREAK_DIFF)[0]
-    if xs.size == 0:
-        return []
-    runs: list[tuple[int, int]] = []
-    start = prev = int(xs[0])
-    for x in xs[1:]:
-        xi = int(x)
-        if xi == prev + 1:
-            prev = xi
-        else:
-            runs.append((start, prev))
-            start = prev = xi
-    runs.append((start, prev))
-
-    streaks: list[tuple[int, int]] = []
-    half = h // 2
-    for x0, x1 in runs:
-        if x1 - x0 + 1 > STREAK_MAX_WIDTH or x0 < 4 or x1 > w - 5:
-            continue
-        # Pull in 1 px shoulders from demosaicing/compression bleed so no faint halo remains beside the repaired strip.
-        while x0 > 4 and x1 - x0 + 1 < STREAK_MAX_WIDTH and float(diff[x0 - 1]) >= STREAK_SHOULDER:
-            x0 -= 1
-        while x1 < w - 5 and x1 - x0 + 1 < STREAK_MAX_WIDTH and float(diff[x1 + 1]) >= STREAK_SHOULDER:
-            x1 += 1
-        peak_x = x0 + argbest([float(v) for v in diff[x0 : x1 + 1]])
-        left_col = img[:, x0 - 1].astype(np.float32).reshape(h, -1)
-        right_col = img[:, x1 + 1].astype(np.float32).reshape(h, -1)
-        peak_col = img[:, peak_x].astype(np.float32).reshape(h, -1)
-        nb = 0.5 * (left_col + right_col)
-        non_black = nb.max(axis=1) >= 20.0
-        top_nb, bot_nb = non_black[:half], non_black[half:]
-        if int(top_nb.sum()) < 10 or int(bot_nb.sum()) < 10:
-            continue
-        bright = (peak_col - nb).max(axis=1) > 8.0
-        all_frac = float(bright[non_black].mean())
-        top_frac = float(bright[:half][top_nb].mean())
-        bot_frac = float(bright[half:][bot_nb].mean())
-        if all_frac >= STREAK_PERSIST and top_frac >= STREAK_PERSIST - 0.1 and bot_frac >= STREAK_PERSIST - 0.1:
-            streaks.append((x0, x1))
-    return streaks
+    Delegates to `strata_python.scan.find_streaks` in bright-only mode for single-pass document scans."""
+    return scanlib.find_streaks(img, rad=STREAK_RAD, diff=STREAK_DIFF, max_width=STREAK_MAX_WIDTH, bright_only=True)
 
 
 def remove_streaks(img: Image) -> Image:
     """Repair vertical stuck-pixel streaks (`find_streaks`) by linearly interpolating each row from its adjacent non-stuck columns."""
-    streaks = find_streaks(img)
-    if not streaks:
-        return img
-    out = img.copy()
-    for x0, x1 in streaks:
-        n = x1 - x0 + 1
-        left = out[:, x0 - 1].astype(np.float32)
-        right = out[:, x1 + 1].astype(np.float32)
-        for i in range(n):
-            t = (i + 1) / (n + 1)
-            out[:, x0 + i] = np.rint((1.0 - t) * left + t * right).astype(np.uint8)
-    return out
+    return scanlib.remove_streaks(img, find_streaks(img))
 
 
 def clamp(crop: tuple[int, int, int, int], w: int, h: int) -> tuple[int, int, int, int]:

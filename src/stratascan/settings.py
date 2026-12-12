@@ -48,6 +48,9 @@ SETTINGS = Settings(
         Setting("layout", default="claude-haiku-5-5-api", normalise=model_or_off),
         Setting("layout_fallback", default="claude-opus-5-5-api", normalise=model_or_off),
         Setting("handwriting", default="claude-sonnet-5-5-api", normalise=model_or_off),
+        Setting("orient", default="small", normalise=model_or_off),
+        Setting("enhance_context", default="decide", normalise=model_or_off),
+        Setting("enhance_detail", default="off", normalise=model_or_off),
     ],
 )
 KNOWN = SETTINGS.keys
@@ -100,6 +103,24 @@ def layout_fallback() -> str | None:
 def handwriting_model() -> str | None:
     """The vision-language model that transcribes handwritten documents, or None when off."""
     v = str(SETTINGS.get("handwriting"))
+    return None if v == "off" else v
+
+
+def orient_model() -> str | None:
+    """The vision-language model or model group (default `small`) that detects right-angle orientation, or None when off."""
+    v = str(SETTINGS.get("orient"))
+    return None if v == "off" else v
+
+
+def enhance_context_model() -> str | None:
+    """The vision-language model or model group (default `small`) for `photo-context-v1` enhancement planning, or None when off."""
+    v = str(SETTINGS.get("enhance_context"))
+    return None if v == "off" else v
+
+
+def enhance_detail_model() -> str | None:
+    """Optional `image-generate` model (e.g. `flux3-klein`, default `off`) for frequency-separated AI detail blending."""
+    v = str(SETTINGS.get("enhance_detail"))
     return None if v == "off" else v
 
 

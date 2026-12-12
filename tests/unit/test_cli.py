@@ -88,9 +88,16 @@ def test_add_handwritten_mode(capsys, tmp_path, monkeypatch):
 
     monkeypatch.setenv("STRATASCAN_CORRECT", "off")
     monkeypatch.setenv("STRATASCAN_HANDWRITING", "off")
+    monkeypatch.setenv("STRATASCAN_ORIENT", "off")
     src = book_pdf(str(tmp_path / "Notes.pdf"))
     assert cli.main(["add", src, "--mode", "handwritten", "--no-read"]) == 0
     capsys.readouterr()
     assert cli.main(["books", "--json"]) == 0
     (row,) = json.loads(capsys.readouterr().out)
     assert row["mode"] == "handwritten"
+
+    assert cli.main(["add", src, "--mode", "photos", "--no-read"]) == 0
+    capsys.readouterr()
+    assert cli.main(["books", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert rows[-1]["mode"] == "photos"
