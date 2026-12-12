@@ -919,3 +919,218 @@ def test_a_dark_page_that_is_all_its_scan_is_kept_whole_not_cut_to_a_patch(make_
     (drawn,) = [j["params"] for j in fake_models.jobs if j["role"] == "page-build" and "out" in j["params"]]
     assert drawn["image"] == files.page_png(b, page.id)  # the page as it is
     assert drawn["groups"]["figures"][0]["box"] == [0.0, 0.0, 1000.0, 1000.0]
+
+
+def test_detect_rotates_upside_down_and_falls_back_to_vlm(tmp_path):
+    """stage_detect applies OSD right-angle turns (including reversing an upside-down spread) and falls back to VLM when OSD is unsure."""
+    import cv2
+    import numpy as np
+    from books import tesseract_ocr
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    # Two single pages and one wide spread with a dark gutter.
+    cv2.imwrite(str(scans_dir / "01.png"), np.full((600, 400, 3), 245, np.uint8))
+    cv2.imwrite(str(scans_dir / "02.png"), np.full((600, 400, 3), 245, np.uint8))
+    spread = np.full((600, 900, 3), 245, np.uint8)
+    spread[:, 435:465] = 120
+    cv2.imwrite(str(scans_dir / "03.png"), spread)
+
+    with store.session() as s:
+        b = Book(title="Rotated", source=str(scans_dir), mode="handwritten")
+        s.add(b)
+        s.flush()
+        book_id = b.id
+
+    def fake_osd(path: str, _dpi: int | None):
+        if path.endswith("0001.png"):
+            return (180, 11.2)
+        if path.endswith("0002.png"):
+            return None  # unsure -> VLM fallback
+        return (180, 10.5)  # upside-down spread
+
+    asked: list[str] = []
+
+    def fake_vlm(role: str, params: dict, _model: str | None):
+        assert role == "vision-language"
+        asked.append(params["image"])
+        return {"text": "90"}  # 90° CW -> -90° CCW
+
+    r = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=fake_vlm, osd=fake_osd)
+    r.run(pipeline.Task(book_id, ("import", "detect")))
+    assert book(book_id).error is None
+    assert len(asked) == 1
+    ps = pages_of(book_id)
+    assert len(ps) == 4
+    assert ps[0].angle == pytest.approx(180.0, abs=0.5)
+    assert ps[1].angle == pytest.approx(-90.0, abs=0.5)
+    assert [ps[2].side, ps[3].side] == ["left", "right"]
+    assert ps[2].angle == pytest.approx(180.0, abs=0.5)
+    assert ps[3].angle == pytest.approx(180.0, abs=0.5)
+
+
+def test_handwritten_mode_reads_with_vlm_and_exports_markdown(tmp_path, monkeypatch):
+    """A book with mode='handwritten' transcribes pages via vision-language, marks empty pages blank, preserves hand edits and exports Markdown."""
+    import cv2
+    import numpy as np
+    from books import tesseract_ocr
+
+    scans_dir = tmp_path / "forms"
+    scans_dir.mkdir()
+    cv2.imwrite(str(scans_dir / "01.png"), np.full((600, 400, 3), 245, np.uint8))
+    cv2.imwrite(str(scans_dir / "02.png"), np.full((600, 400, 3), 245, np.uint8))
+
+    with store.session() as s:
+        b = Book(title="Clinic Forms", source=str(scans_dir), mode="handwritten")
+        s.add(b)
+        s.flush()
+        book_id = b.id
+
+    def fake_vlm(role: str, params: dict, model: str | None):
+        assert role == "vision-language"
+        assert model == "claude-sonnet-5-5-api"
+        # Key by page filename (not call order) because _each runs pages concurrently across workers.
+        if params["image"].endswith("1.png"):
+            return {"text": "# Questionnaire\n\n- [x] Yes\n- [ ] No\n\nVery good doctor."}
+        return {"text": ""}
+
+    r = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=fake_vlm, osd=lambda *_: (0, 10.0))
+    r.run(pipeline.Task(book_id, pipeline.STAGES))
+    assert book(book_id).error is None
+    ps = pages_of(book_id)
+    assert [p.kind for p in ps] == ["text", "blank"]
+    assert ps[0].ocr is not None
+    assert ps[0].ocr["mode"] == "handwritten"
+    assert ps[0].ocr_model == "claude-sonnet-5-5-api"
+    assert "- [x] Yes" in (ps[0].text or "")
+    # No figures are cut on handwritten pages.
+    with store.session() as s:
+        assert list(s.scalars(select(Figure).where(Figure.page_id == ps[0].id))) == []
+    with open(files.export(book_id, "book.md"), encoding="utf8") as f:
+        md = f.read()
+    assert "- [x] Yes" in md
+    assert "Very good doctor." in md
+
+    # Hand-edited text survives a re-read.
+    with store.session() as s:
+        row = s.get(Page, ps[0].id)
+        row.text, row.text_edited = "Edited by hand", True
+    r2 = pipeline.Runner(
+        ocr=tesseract_ocr,
+        correct=None,
+        reread=None,
+        run_model=lambda *_: {"text": "New VLM text"},
+        osd=lambda *_: (0, 10.0),
+    )
+    r2.run(pipeline.Task(book_id, ("read",), (ps[0].id,)))
+    assert pages_of(book_id)[0].text == "Edited by hand"
+
+    # Error handling: VLM failure records page error, setting off / no run_model fails stage cleanly.
+    def fail_vlm(*_):
+        raise layout.CallError("vlm down")
+
+    r_fail = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=fail_vlm, osd=lambda *_: (0, 10.0))
+    r_fail.run(pipeline.Task(book_id, ("read",), (ps[0].id,)))
+    assert "vlm down" in (book(book_id).error or "")
+    assert "vlm down" in (pages_of(book_id)[0].error or "")
+
+    r_no_model = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=None, osd=lambda *_: (0, 10.0))
+    r_no_model.run(pipeline.Task(book_id, ("read",)))
+    assert "vision-language" in (book(book_id).error or "")
+
+    # Rebuild is rejected cleanly on handwritten books.
+    r2.run(pipeline.Task(book_id, ("rebuild",)))
+    assert "not set in type" in (book(book_id).error or "")
+
+    monkeypatch.setenv("STRATASCAN_HANDWRITING", "off")
+    r2.run(pipeline.Task(book_id, ("read",)))
+    assert "handwriting reading is off" in (book(book_id).error or "")
+
+
+def test_photos_mode_crops_pairs_merges_orients_and_exports(tmp_path):
+    """mode='photos' crops ADF photo scans, pairs rotated passes visually while keeping front/back adjacency, merges
+    with streak removal, orients upright via VLM, exports adjacent PNGs in export/photos/ and book.zip, and keeps
+    merged scans across manual re-renders."""
+    import cv2
+    import numpy as np
+
+    def synth_photo(seed: int, label: str) -> np.ndarray:
+        rng = np.random.default_rng(seed)
+        img = cv2.GaussianBlur(rng.integers(40, 180, size=(240, 360, 3), dtype=np.uint8), (5, 5), 0)
+        cv2.rectangle(img, (20, 20), (140, 100), (200, 90, 40), -1)
+        cv2.circle(img, (260, 70), 36, (40, 190, 80), -1)
+        cv2.putText(img, label, (35, 180), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (240, 240, 240), 3, cv2.LINE_AA)
+        return np.ascontiguousarray(img)
+
+    def on_adf(photo: np.ndarray, streak_x: int | None = None) -> np.ndarray:
+        ph, pw = photo.shape[:2]
+        page = np.full((520, 480, 3), 255, dtype=np.uint8)
+        active_h = ph + 16
+        page[:active_h, :] = np.array([108, 102, 92], dtype=np.uint8)
+        x0 = (480 - pw) // 2
+        page[8 : 8 + ph, x0 : x0 + pw] = photo
+        if streak_x is not None:
+            page[:active_h, streak_x : streak_x + 2] = 252
+        return page
+
+    folder = tmp_path / "photos_batch"
+    folder.mkdir()
+    front1 = synth_photo(1, "FRONT 1")
+    back1 = synth_photo(2, "BACK 1")
+    single2 = synth_photo(3, "SINGLE 2")
+
+    # Adjacent filenames: 01 front, 02 back, 03 single, then rotated pass2 copies of front & back
+    cv2.imwrite(str(folder / "Scan_01.png"), on_adf(front1, streak_x=180))
+    cv2.imwrite(str(folder / "Scan_02.png"), on_adf(back1))
+    cv2.imwrite(str(folder / "Scan_03.png"), on_adf(single2, streak_x=200))
+    cv2.imwrite(str(folder / "Scan_01 (2).png"), on_adf(np.ascontiguousarray(np.rot90(front1, 1)), streak_x=220))
+    cv2.imwrite(str(folder / "Scan_02 (2).png"), on_adf(np.ascontiguousarray(np.rot90(back1, 3))))
+
+    with store.session() as s:
+        b = Book(title="Family Photos", source=str(folder), mode="photos")
+        s.add(b)
+        s.flush()
+        book_id = b.id
+
+    def fake_vlm(role: str, params: dict, model: str | None):
+        assert role == "vision-language"
+        assert "photograph" in params["prompt"].lower()
+        return {"text": "180"}  # request 180° upright turn
+
+    r = pipeline.Runner(ocr=lambda *_: {}, correct=None, reread=None, run_model=fake_vlm, osd=None)
+    r.run(pipeline.Task(book_id, pipeline.STAGES))
+    assert book(book_id).error is None
+
+    ps = pages_of(book_id)
+    assert len(ps) == 3  # 5 raw scans -> 2 merged pairs + 1 single scan
+    assert [p.kind for p in ps] == ["picture", "picture", "picture"]
+    assert all(p.angle == 180.0 for p in ps)
+    # Paired photos record paired_scan_id; single scan has paired_scan_id=None
+    assert ps[0].ocr is not None
+    assert ps[0].ocr["paired_scan_id"] is not None
+    assert ps[1].ocr is not None
+    assert ps[1].ocr["paired_scan_id"] is not None
+    assert ps[2].ocr is not None
+    assert ps[2].ocr["paired_scan_id"] is None
+    # Exported photos stay in adjacent filename order inside export/photos/ and book.zip (PNG + companion JPEG)
+    export_photos = os.path.join(os.path.dirname(files.export(book_id, "x")), "photos")
+    assert sorted(os.listdir(export_photos)) == ["001.jpg", "001.png", "002.jpg", "002.png", "003.jpg", "003.png"]
+    with zipfile.ZipFile(files.export(book_id, "book.zip")) as z:
+        assert "photos/001.png" in z.namelist()
+        assert "photos/001.jpg" in z.namelist()
+        assert "photos/002.png" in z.namelist()
+        assert "photos/002.jpg" in z.namelist()
+        assert "photos/003.png" in z.namelist()
+        assert "photos/003.jpg" in z.namelist()
+
+    # Manual re-render on a single page uses the saved merged PNG (does not revert to a single raw scan)
+    with store.session() as s:
+        row = s.get(Page, ps[0].id)
+        row.angle, row.hand, row.rendered = 0.0, True, False
+    r.run(pipeline.Task(book_id, ("detect",), (ps[0].id,)))
+    assert pages_of(book_id)[0].rendered is True
+    assert pages_of(book_id)[0].angle == 0.0
+
+    # Rebuild is rejected cleanly on photos mode
+    r.run(pipeline.Task(book_id, ("rebuild",)))
+    assert "not set in type" in (book(book_id).error or "")

@@ -64,6 +64,7 @@ from stratascan.db.models import Book, Figure, Page, Scan
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 LANDING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "landing.html")
 KINDS = ("text", "picture", "blank", "cover", "skip")
+MODES = ("printed", "handwritten", "photos", "camera")
 
 
 class BookIn(BaseModel):
@@ -71,12 +72,14 @@ class BookIn(BaseModel):
     title: str | None = None
     author: str | None = None
     lang: str = "eng"
+    mode: str = "printed"
 
 
 class BookPatch(BaseModel):
     title: str | None = None
     author: str | None = None
     lang: str | None = None
+    mode: str | None = None
 
 
 class RunIn(BaseModel):
@@ -132,6 +135,7 @@ def book_json(b: Book, counts: dict[str, int] | None = None) -> dict[str, Any]:
         "author": b.author,
         "source": b.source,
         "lang": b.lang,
+        "mode": b.mode,
         "stage": b.stage,
         "done": b.done,
         "total": b.total,
@@ -294,7 +298,11 @@ def create_app(runner: pipeline.Runner | None = None, migrate: bool = True) -> F
 
     app.router.lifespan_context = lifespan
 
-    def new_book(source: str, title: str | None, author: str | None, lang: str) -> dict[str, Any]:
+    def new_book(
+        source: str, title: str | None, author: str | None, lang: str, mode: str = "printed"
+    ) -> dict[str, Any]:
+        if mode not in MODES:
+            raise HTTPException(422, f"mode must be one of {', '.join(MODES)}")
         try:
             kind, _ = sources.describe(source)
         except sources.SourceError as e:
@@ -305,7 +313,9 @@ def create_app(runner: pipeline.Runner | None = None, migrate: bool = True) -> F
             or os.path.splitext(os.path.basename(source.rstrip("/\\")))[0]
         )
         with store.session() as s:
-            b = Book(title=name[:300], source=source, author=(author or "").strip() or None, lang=lang or "eng")
+            b = Book(
+                title=name[:300], source=source, author=(author or "").strip() or None, lang=lang or "eng", mode=mode
+            )
             s.add(b)
             s.flush()
             book_id = b.id
@@ -324,21 +334,24 @@ def create_app(runner: pipeline.Runner | None = None, migrate: bool = True) -> F
 
     @app.post("/api/books", status_code=201)
     def post_book(b: BookIn) -> dict[str, Any]:
-        return new_book(b.source, b.title, b.author, b.lang)
+        return new_book(b.source, b.title, b.author, b.lang, b.mode)
 
     @app.post("/api/books/upload", status_code=201)
     def upload_book(
         file: Annotated[UploadFile, File()],
         title: Annotated[str | None, Form()] = None,
         author: Annotated[str | None, Form()] = None,
+        mode: Annotated[str, Form()] = "printed",
     ) -> dict[str, Any]:
+        if mode not in MODES:
+            raise HTTPException(422, f"mode must be one of {', '.join(MODES)}")
         name = os.path.basename(file.filename or "book.pdf")
         if not name.lower().endswith(".pdf"):
             raise HTTPException(400, f"{name} is not a PDF")
         dest = os.path.join(files.uploads(), f"{uuid.uuid4().hex[:8]}-{name}")
         with open(dest, "wb") as out:
             shutil.copyfileobj(file.file, out)
-        return new_book(dest, title, author, "eng")
+        return new_book(dest, title, author, "eng", mode)
 
     @app.get("/api/books/{book_id}")
     def get_book(book_id: int) -> dict[str, Any]:
@@ -359,6 +372,18 @@ def create_app(runner: pipeline.Runner | None = None, migrate: bool = True) -> F
                 b.author = ch.author.strip() or None
             if ch.lang is not None:
                 b.lang = ch.lang.strip() or "eng"
+            if ch.mode is not None:
+                if ch.mode not in MODES:
+                    raise HTTPException(422, f"mode must be one of {', '.join(MODES)}")
+                if ch.mode != b.mode:
+                    busy(b)
+                    b.mode = ch.mode
+                    # Mode changes how pages are rendered and exported: invalidate rendered pages and cached PDFs.
+                    pids = list(s.scalars(select(Page.id).where(Page.book_id == book_id)))
+                    for pid in pids:
+                        files.remove(files.ocr_pdf(book_id, pid), files.rebuilt_pdf(book_id, pid))
+                    for pg in s.scalars(select(Page).where(Page.book_id == book_id)):
+                        pg.rendered = False
         return get_book(book_id)
 
     @app.delete("/api/books/{book_id}")

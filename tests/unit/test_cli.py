@@ -81,3 +81,23 @@ def test_set_and_serve_commands(capsys, monkeypatch):
     monkeypatch.setattr(server_app, "main", lambda argv: called.append(argv))
     assert cli.main(["serve", "--host", "0.0.0.0", "--port", "9000"]) == 0
     assert called == [["--host", "0.0.0.0", "--port", "9000"]]
+
+
+def test_add_handwritten_mode(capsys, tmp_path, monkeypatch):
+    from books import book_pdf
+
+    monkeypatch.setenv("STRATASCAN_CORRECT", "off")
+    monkeypatch.setenv("STRATASCAN_HANDWRITING", "off")
+    monkeypatch.setenv("STRATASCAN_ORIENT", "off")
+    src = book_pdf(str(tmp_path / "Notes.pdf"))
+    assert cli.main(["add", src, "--mode", "handwritten", "--no-read"]) == 0
+    capsys.readouterr()
+    assert cli.main(["books", "--json"]) == 0
+    (row,) = json.loads(capsys.readouterr().out)
+    assert row["mode"] == "handwritten"
+
+    assert cli.main(["add", src, "--mode", "photos", "--no-read"]) == 0
+    capsys.readouterr()
+    assert cli.main(["books", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert rows[-1]["mode"] == "photos"

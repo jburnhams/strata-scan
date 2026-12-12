@@ -14,8 +14,10 @@
              and the rebuilt pages follow it. A plain page of running text asks none (layout.plain_groups).
   layout_fallback  the model that lays out again a page that failed the gate when set from the first one (default `claude-opus-5-5-api`,
              page-layout's winner: blocks found 96.5 % against Tesseract's 64 %, about 3 cents a page), or `off`.
+  handwriting  the vision-language model that transcribes pages of handwritten and mixed (printed + handwritten) documents
+             (default `claude-sonnet-5-5-api`), or `off`.
 
-The environment variables STRATASCAN_DATA, STRATASCAN_MAX_DPI, STRATASCAN_WORKERS, STRATASCAN_CORRECT, STRATASCAN_LAYOUT and STRATASCAN_LAYOUT_FALLBACK override the file. The file handling, precedence and
+The environment variables STRATASCAN_DATA, STRATASCAN_MAX_DPI, STRATASCAN_WORKERS, STRATASCAN_CORRECT, STRATASCAN_LAYOUT, STRATASCAN_LAYOUT_FALLBACK and STRATASCAN_HANDWRITING override the file. The file handling, precedence and
 validation are [strata_python.settings](https://github.com/jburnhams/strata-python); this module only declares the app's settings."""
 
 import os
@@ -45,6 +47,10 @@ SETTINGS = Settings(
         Setting("correct", default="claude-haiku-5-5-api", normalise=model_or_off),
         Setting("layout", default="claude-haiku-5-5-api", normalise=model_or_off),
         Setting("layout_fallback", default="claude-opus-5-5-api", normalise=model_or_off),
+        Setting("handwriting", default="claude-sonnet-5-5-api", normalise=model_or_off),
+        Setting("orient", default="small", normalise=model_or_off),
+        Setting("enhance_context", default="decide", normalise=model_or_off),
+        Setting("enhance_detail", default="off", normalise=model_or_off),
     ],
 )
 KNOWN = SETTINGS.keys
@@ -91,6 +97,30 @@ def layout_model() -> str | None:
 def layout_fallback() -> str | None:
     """The model a page's layout is read again with when the page set from the first layout fails the gate, or None for no second try."""
     v = str(SETTINGS.get("layout_fallback"))
+    return None if v == "off" else v
+
+
+def handwriting_model() -> str | None:
+    """The vision-language model that transcribes handwritten documents, or None when off."""
+    v = str(SETTINGS.get("handwriting"))
+    return None if v == "off" else v
+
+
+def orient_model() -> str | None:
+    """The vision-language model or model group (default `small`) that detects right-angle orientation, or None when off."""
+    v = str(SETTINGS.get("orient"))
+    return None if v == "off" else v
+
+
+def enhance_context_model() -> str | None:
+    """The vision-language model or model group (default `small`) for `photo-context-v1` enhancement planning, or None when off."""
+    v = str(SETTINGS.get("enhance_context"))
+    return None if v == "off" else v
+
+
+def enhance_detail_model() -> str | None:
+    """Optional `image-generate` model (e.g. `flux3-klein`, default `off`) for frequency-separated AI detail blending."""
+    v = str(SETTINGS.get("enhance_detail"))
     return None if v == "off" else v
 
 

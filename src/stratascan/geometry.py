@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 from numpy.typing import NDArray
+from strata_python import scan as scanlib
 
 Image = NDArray[np.uint8]
 WORK = 800  # long side of the shrunk picture the outline is found in: enough for a degree, fast on 4000 px scans
@@ -33,6 +34,11 @@ BED_CONTRAST = 30
 FILL = 0.80  # a row or column that is less page than this is trimmed from the edge
 FULL = 0.94
 SMALL = 0.25  # a light region smaller than this share of the scan is not a page (a label on a dark cover)  # a light region covering this much of the scan means there is no background to cut
+STREAK_RAD = 10  # half-width (px) of the horizontal median baseline used to spot stuck scanner sensor columns
+STREAK_DIFF = 12.0  # minimum column-mean brightness excess (0-255) over the local horizontal median
+STREAK_SHOULDER = 3.0  # adjacent 1 px demosaic/compression bleed included in a detected streak
+STREAK_PERSIST = 0.70  # share of non-black rows where a stuck column must stay brighter than its neighbours
+STREAK_MAX_WIDTH = 8  # stuck sensor pixels (plus bleed) are narrow; wider light bands are margins or gutters
 
 
 @dataclass(frozen=True)
@@ -62,8 +68,15 @@ def gray(img: Image) -> Image:
 
 def rotate(img: Image, angle: float, fill: tuple[int, int, int] = (255, 255, 255)) -> Image:
     """`img` turned `angle` degrees counter-clockwise about its centre, the canvas grown so no corner is lost (new corners white)."""
-    if abs(angle) < 1e-6:
+    a = normalise_angle(angle)
+    if abs(a) < 1e-6:
         return img
+    if abs(a - 90.0) < 1e-6:
+        return u8(cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE))
+    if abs(a - 180.0) < 1e-6:
+        return u8(cv2.rotate(img, cv2.ROTATE_180))
+    if abs(a + 90.0) < 1e-6:
+        return u8(cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE))
     h, w = img.shape[:2]
     m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
     c, s = abs(m[0, 0]), abs(m[0, 1])
@@ -93,10 +106,52 @@ def apply(img: Image, angle: float, crop: tuple[int, int, int, int]) -> Image:
     return np.ascontiguousarray(r[y : y + h, x : x + w])
 
 
+def find_streaks(img: Image) -> list[tuple[int, int]]:
+    """Exact-vertical bright streaks caused by stuck scanner sensor pixels, as inclusive `(x0, x1)` column spans.
+
+    Delegates to `strata_python.scan.find_streaks` in bright-only mode for single-pass document scans."""
+    return scanlib.find_streaks(img, rad=STREAK_RAD, diff=STREAK_DIFF, max_width=STREAK_MAX_WIDTH, bright_only=True)
+
+
+def remove_streaks(img: Image) -> Image:
+    """Repair vertical stuck-pixel streaks (`find_streaks`) by linearly interpolating each row from its adjacent non-stuck columns."""
+    return scanlib.remove_streaks(img, find_streaks(img))
+
+
 def clamp(crop: tuple[int, int, int, int], w: int, h: int) -> tuple[int, int, int, int]:
     x, y, cw, ch = crop
     x, y = max(0, min(int(x), w - 1)), max(0, min(int(y), h - 1))
     return x, y, max(1, min(int(cw), w - x)), max(1, min(int(ch), h - y))
+
+
+def normalise_angle(angle: float) -> float:
+    """`angle` folded into (-180, 180], rounded to hundredths of a degree."""
+    a = (float(angle) + 180.0) % 360.0 - 180.0
+    if a <= -180.0:
+        a += 360.0
+    return round(0.0 if abs(a) < 1e-9 else a, 2)
+
+
+def rotate_guess(guess: PageGuess, scan_size: tuple[int, int], turn: int) -> PageGuess:
+    """`guess` turned an additional right angle `turn` (degrees counter-clockwise: 0, 90, 180 or -90), with its crop
+    mapped into the newly rotated scan canvas so `apply(img, new.angle, new.crop)` is the upright page."""
+    t = round(normalise_angle(turn))
+    if t not in (0, 90, 180, -90):
+        raise ValueError(f"turn must be a right angle (0, 90, 180, -90), not {turn}")
+    if t == 0:
+        return guess
+    w, h = scan_size
+    rw, rh = rotated_size(w, h, guess.angle)
+    x, y, cw, ch = guess.crop
+    new_angle = normalise_angle(guess.angle + t)
+    nw, nh = rotated_size(w, h, new_angle)
+    if t == 180:
+        new_crop = (rw - x - cw, rh - y - ch, cw, ch)
+    elif t == 90:
+        new_crop = (y, rw - x - cw, ch, cw)
+    else:
+        new_crop = (rh - y - ch, x, ch, cw)
+    return PageGuess(new_angle, clamp(new_crop, nw, nh), guess.confidence, guess.side)
 
 
 def _page_mask(small: Image) -> Image:

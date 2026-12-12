@@ -9,6 +9,7 @@ export interface Settings { data_dir: string; max_dpi: string; workers: string }
 
 /** The stage a book is in: `idle` when nothing runs. */
 export type Stage = 'idle' | 'import' | 'detect' | 'read' | 'rebuild' | 'pictures' | 'export'
+export type BookMode = 'printed' | 'handwritten' | 'photos' | 'camera'
 
 /** `GET /api/books` and `GET /api/books/{id}` (which adds `files`: name → modified, seconds since the epoch). */
 export interface Book {
@@ -17,6 +18,7 @@ export interface Book {
   author: string | null
   source: string
   lang: string
+  mode?: BookMode
   stage: Stage
   done: number
   total: number
@@ -210,10 +212,11 @@ export const api = {
   saveSettings: (s: Partial<Settings>) => fetchJson<Settings>(withBase(paths.settings), send('PUT', s)),
   books: () => fetchJson<Book[]>(withBase(paths.books)),
   book: (id: number) => fetchJson<Book>(withBase(paths.book(id))),
-  addBook: (source: string) => fetchJson<Book>(withBase(paths.books), send('POST', { source })),
-  upload: (file: File) => {
+  addBook: (source: string, mode: BookMode = 'printed') => fetchJson<Book>(withBase(paths.books), send('POST', { source, mode })),
+  upload: (file: File, mode: BookMode = 'printed') => {
     const body = new FormData()
     body.set('file', file)
+    body.set('mode', mode)
     return fetchJson<Book>(withBase(paths.upload), { method: 'POST', body })
   },
   run: (id: number, stages: Stage[]) => fetchJson<Book>(withBase(paths.run(id)), send('POST', { stages })),

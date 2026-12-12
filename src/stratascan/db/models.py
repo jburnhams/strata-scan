@@ -26,6 +26,8 @@ class Book(Base):
     source: Mapped[str]  # where it was imported from: a PDF or a folder of pictures (a path on this machine)
     author: Mapped[str | None] = mapped_column(default=None)
     lang: Mapped[str] = mapped_column(default="eng", server_default="eng")  # Tesseract's language list for the ocr role
+    # printed (Tesseract + correction + layout) or handwritten (vision-language transcription of handwriting & forms)
+    mode: Mapped[str] = mapped_column(default="printed", server_default="printed")
     # The work the book is waiting for or doing: idle, import, detect, read, export. One stage at a time per book, run by pipeline.Runner.
     stage: Mapped[str] = mapped_column(default="idle", server_default="idle")
     done: Mapped[int] = mapped_column(default=0, server_default="0")

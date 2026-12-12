@@ -48,6 +48,7 @@ jobs:
                 # conda-forge's package has no languages (0 listed), so add English and the tsv and pdf outputs as apt's tesseract-ocr has them
                 td="$RUNNER_TEMP/tess/Library/share/tessdata"; mkdir -p "$td/configs"
                 curl -fsSL --retry 4 -o "$td/eng.traineddata" https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata
+                curl -fsSL --retry 4 -o "$td/osd.traineddata" https://github.com/tesseract-ocr/tessdata_fast/raw/main/osd.traineddata
                 for f in configs/tsv configs/pdf pdf.ttf; do [ -f "$td/$f" ] || curl -fsSL --retry 4 -o "$td/$f" "https://github.com/tesseract-ocr/tesseract/raw/main/tessdata/$f"; done
               fi ;;
           esac

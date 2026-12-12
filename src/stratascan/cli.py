@@ -51,7 +51,7 @@ def cmd_add(args: argparse.Namespace) -> int:
         or os.path.splitext(os.path.basename(source.rstrip("/")))[0]
     )
     with store.session() as s:
-        b = Book(title=title, source=source, author=args.author, lang=args.lang)
+        b = Book(title=title, source=source, author=args.author, lang=args.lang, mode=args.mode)
         s.add(b)
         s.flush()
         book_id = b.id
@@ -151,6 +151,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     a.add_argument("--title")
     a.add_argument("--author")
     a.add_argument("--lang", default="eng", help="Tesseract languages, e.g. eng or eng+fra")
+    a.add_argument(
+        "--mode",
+        default="printed",
+        choices=("printed", "handwritten", "photos", "camera"),
+        help="printed (Tesseract + correction), handwritten (VLM transcription), or photos (crop, pair rotated passes, merge raw scans)",
+    )
     a.add_argument("--no-read", action="store_true", help="stop after finding the pages (no OCR, no files)")
     a.set_defaults(fn=cmd_add)
     b = sub.add_parser("books", help="list the books")

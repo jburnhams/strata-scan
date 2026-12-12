@@ -57,3 +57,19 @@ def test_corrupt_or_non_dict_settings_file():
         f.write("[1, 2, 3]")
     assert settings.load() == {}
     assert settings.all_settings()["workers"] == 4
+
+
+def test_handwriting_setting(monkeypatch):
+    monkeypatch.delenv("STRATASCAN_HANDWRITING", raising=False)
+    assert settings.handwriting_model() == "claude-sonnet-5-5-api"
+    monkeypatch.setenv("STRATASCAN_HANDWRITING", "off")
+    assert settings.handwriting_model() is None
+    monkeypatch.setenv("STRATASCAN_HANDWRITING", "qwen3.5-9b-vl")
+    assert settings.handwriting_model() == "qwen3.5-9b-vl"
+
+    monkeypatch.delenv("STRATASCAN_ORIENT", raising=False)
+    assert settings.orient_model() == "small"
+    monkeypatch.setenv("STRATASCAN_ORIENT", "off")
+    assert settings.orient_model() is None
+    monkeypatch.setenv("STRATASCAN_ORIENT", "qwen3.5-9b-vl")
+    assert settings.orient_model() == "qwen3.5-9b-vl"
