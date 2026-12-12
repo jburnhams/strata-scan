@@ -434,16 +434,58 @@ def test_camera_mode_retries_on_low_confidence(tmp_path: Path) -> None:
         assert float(page.confidence) >= 0.75
 
 
+def test_detail_dimensions_caps_side_and_pixels(tmp_path: Path) -> None:
+    # 16:9 4K -> capped by max_side=1408 (1408 x 784 = 1.10 MP < 1.3 MP)
+    wide = tmp_path / "wide.png"
+    cv2.imwrite(str(wide), np.zeros((2160, 3840, 3), dtype=np.uint8))
+    dims_wide = enhance._detail_dimensions(str(wide))
+    assert dims_wide is not None
+    assert dims_wide == (1408, 784)
+    assert dims_wide[0] * dims_wide[1] <= 1_300_000
+
+    # 4:3 4K -> capped by max_pixels=1.3 MP below max_side=1408 (1312 x 976 = 1.28 MP)
+    four_three = tmp_path / "4x3.png"
+    cv2.imwrite(str(four_three), np.zeros((2880, 3840, 3), dtype=np.uint8))
+    dims_43 = enhance._detail_dimensions(str(four_three))
+    assert dims_43 is not None
+    assert dims_43[0] < 1408
+    assert dims_43[0] % 16 == 0
+    assert dims_43[1] % 16 == 0
+    assert dims_43[0] * dims_43[1] <= 1_300_000
+
+    # Square 4K -> capped by max_pixels=1.3 MP (~1136 x 1136)
+    sq = tmp_path / "sq.png"
+    cv2.imwrite(str(sq), np.zeros((3000, 3000, 3), dtype=np.uint8))
+    dims_sq = enhance._detail_dimensions(str(sq))
+    assert dims_sq is not None
+    assert dims_sq == (1136, 1136)
+    assert dims_sq[0] * dims_sq[1] <= 1_300_000
+
+
 def test_enhance_auto_upscale_nomos_detail_and_grain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = tmp_path / "lowres.png"
     out = tmp_path / "enhanced_4k.png"
+    out_nograin = tmp_path / "enhanced_4k_nograin.png"
     _write_photo(src)
 
-    # Verify models_upscale wrapper
-    up_file = tmp_path / "up.png"
-    _write_photo(up_file)
-    monkeypatch.setattr(enhance.sm, "run", lambda role, params, **kw: {"path": str(up_file)})
-    assert enhance.models_upscale(str(src), 256, 192, str(up_file)) == str(up_file)
+    # Verify models_upscale wrapper passes role, params, model and copies to out_path when service writes elsewhere
+    svc_file = tmp_path / "svc_up.png"
+    out_up = tmp_path / "dest_up.png"
+    recorded: list[tuple[str, dict[str, object], dict[str, object]]] = []
+
+    def fake_sm_run(role: str, params: dict[str, object], **kw: object) -> dict[str, str]:
+        recorded.append((role, params, kw))
+        _write_photo(svc_file)
+        return {"path": str(svc_file)}
+
+    monkeypatch.setattr(enhance.sm, "run", fake_sm_run)
+    assert enhance.models_upscale(str(src), 256, 192, str(out_up)) == str(out_up)
+    assert out_up.is_file()
+    assert len(recorded) == 1
+    role, params, kw = recorded[0]
+    assert role == "upscale"
+    assert params == {"image": str(src), "out": str(out_up), "width": 256, "height": 192}
+    assert kw["model"] == "realplksr-nomos"
 
     upscale_calls: list[tuple[int, int]] = []
 
@@ -474,9 +516,27 @@ def test_enhance_auto_upscale_nomos_detail_and_grain(tmp_path: Path, monkeypatch
         detail=fake_detail,
         upscale_detail=fake_upscale,
     )
+    enhance.enhance_photo(
+        str(src),
+        str(out_nograin),
+        context_model=None,
+        use_colour_estimate=False,
+        detail_model="flux3-klein",
+        target_long_side=256,
+        upscale_min_ratio=1.6,
+        grain_target_sigma=0.0,
+        detail=fake_detail,
+        upscale_detail=fake_upscale,
+    )
     assert info["upscale_ratio"] == pytest.approx(2.0, abs=1e-3)
     assert info["detail_upscaled"] is True
-    assert upscale_calls == [(256, 192)]
+    assert upscale_calls == [(256, 192), (256, 192)]
     res_img = cv2.imread(str(out), cv2.IMREAD_COLOR)
+    nograin_img = cv2.imread(str(out_nograin), cv2.IMREAD_COLOR)
     assert res_img is not None
+    assert nograin_img is not None
     assert res_img.shape[:2] == (192, 256)
+    # Verify restore_upscale_grain actually added organic film grain relative to grain_target_sigma=0.0
+    assert not np.array_equal(res_img, nograin_img)
+    diff_std = float(np.std(res_img.astype(np.float32) - nograin_img.astype(np.float32)))
+    assert diff_std > 0.3

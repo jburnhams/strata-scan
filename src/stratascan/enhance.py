@@ -226,7 +226,13 @@ def models_upscale(path: str, width: int, height: int, out_path: str, *, model: 
     up_path = str(result.get("path") or out_path)
     if not up_path or not os.path.isfile(up_path):
         raise RuntimeError(f"upscale returned no file for {model}")
-    return up_path
+    if os.path.abspath(up_path) != os.path.abspath(out_path):
+        img = cv2.imread(up_path, cv2.IMREAD_COLOR)
+        if img is None:
+            raise RuntimeError(f"cannot read upscaled image {up_path}")
+        if not cv2.imwrite(out_path, img):
+            raise RuntimeError(f"cannot write upscaled image {out_path}")
+    return out_path
 
 
 def enhance_photo(
