@@ -132,3 +132,52 @@ def test_vlm_orient_params_and_call():
         raise layout.CallError("down")
 
     assert orient.vlm_orient("/a.jpg", fail_run, "claude-haiku-5-5-api") is None
+
+
+@pytest.mark.parametrize(
+    ("option", "ccw"),
+    [("top", 0), ("right", 90), ("bottom", 180), ("left", -90)],
+)
+def test_parse_decide_orient(option, ccw):
+    ok = {"results": {"top": {"status": "ok", "answer": {"option": option}}}}
+    assert orient.parse_decide_orient(ok) == ccw
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        {},
+        {"results": {"top": {"status": "failed", "answer": None}}},
+        {"results": {"top": {"status": "ok", "answer": {"option": "x"}}}},
+    ],
+)
+def test_parse_decide_orient_unanswered(bad):
+    assert orient.parse_decide_orient(bad) is None
+
+
+def test_decide_orient_call_and_fallback():
+    role, params, model = orient.orient_call("/a.jpg", "decide")
+    assert (role, model) == ("decide", "decide")
+    assert params["state"][0]["path"] == "/a.jpg"
+    assert orient.orient_call("/a.jpg", "small")[0] == "vision-language"
+
+    seen = []
+
+    def run(role, params, model):
+        seen.append((role, model))
+        return {"results": {"top": {"status": "ok", "answer": {"option": "bottom"}}}}
+
+    assert orient.vlm_orient("/a.jpg", run, "decide") == 180
+    assert seen == [("decide", "decide")]
+
+    seen.clear()
+
+    def down_then_vlm(role, params, model):
+        seen.append((role, model))
+        if role == "decide":
+            raise layout.CallError("down")
+        return {"text": "90"}
+
+    assert orient.vlm_orient("/a.jpg", down_then_vlm, "decide") == -90
+    assert seen == [("decide", "decide"), ("vision-language", "small")]

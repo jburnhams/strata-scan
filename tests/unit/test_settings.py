@@ -68,7 +68,7 @@ def test_handwriting_setting(monkeypatch):
     assert settings.handwriting_model() == "qwen3.5-9b-vl"
 
     monkeypatch.delenv("STRATASCAN_ORIENT", raising=False)
-    assert settings.orient_model() == "small"
+    assert settings.orient_model() == "decide"
     monkeypatch.setenv("STRATASCAN_ORIENT", "off")
     assert settings.orient_model() is None
     monkeypatch.setenv("STRATASCAN_ORIENT", "qwen3.5-9b-vl")

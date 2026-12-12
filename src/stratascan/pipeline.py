@@ -496,10 +496,7 @@ class Runner:
                 prev = files.preview(book_id, "scan", scan.id)
                 preview_of[scan.id] = prev if os.path.isfile(prev) else os.path.join(files.book_dir(book_id), scan.file)
             orient_calls: list[ahead.Call] = (
-                [
-                    ("vision-language", orient.vlm_orient_params(preview_of[scan.id], vlm_model), vlm_model)
-                    for scan in unsure
-                ]
+                [orient.orient_call(preview_of[scan.id], vlm_model) for scan in unsure]
                 if self.run_model is layout.models_run
                 else []
             )
@@ -801,13 +798,7 @@ class Runner:
         if created_ids and self.run_model is not None and vlm_model is not None:
             orient_calls: list[ahead.Call] = (
                 [
-                    (
-                        "vision-language",
-                        orient.vlm_orient_params(
-                            files.preview(book_id, "page", pid), vlm_model, prompt=orient.PHOTO_VLM_PROMPT
-                        ),
-                        vlm_model,
-                    )
+                    orient.orient_call(files.preview(book_id, "page", pid), vlm_model, prompt=orient.PHOTO_VLM_PROMPT)
                     for pid in created_ids
                 ]
                 if self.run_model is layout.models_run
