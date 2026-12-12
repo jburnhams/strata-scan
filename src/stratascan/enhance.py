@@ -39,6 +39,7 @@ BackFn = Callable[[str, str], dict[str, Any]]
 CornersFn = Callable[[str, str], Mapping[str, Sequence[float]]]
 ColourFn = Callable[[str], tuple[float, float, float] | None]
 DetailFn = Callable[[str, str, str], str]
+UpscaleFn = Callable[[str, int, int, str], str]
 
 
 def _parse_json(raw: str) -> dict[str, Any]:
@@ -176,15 +177,17 @@ def models_colour(path: str) -> tuple[float, float, float] | None:
     return None
 
 
-def _detail_dimensions(path: str, *, max_side: int = 1280, step: int = 16) -> tuple[int, int] | None:
-    """Compute aspect-ratio-matched `(width, height)` (multiples of `step`) for `image-generate`."""
+def _detail_dimensions(
+    path: str, *, max_side: int = 1408, max_pixels: int = 1_300_000, step: int = 16
+) -> tuple[int, int] | None:
+    """Compute aspect-ratio-matched `(width, height)` (multiples of `step`, bounded by pixel budget) for `image-generate`."""
     img = cv2.imread(path, cv2.IMREAD_COLOR)
     if img is None or img.shape[0] <= 0 or img.shape[1] <= 0:
         return None
     h, w = int(img.shape[0]), int(img.shape[1])
-    scale = min(1.0, max_side / float(max(w, h)))
-    tw = max(step, round((w * scale) / step) * step)
-    th = max(step, round((h * scale) / step) * step)
+    scale = min(1.0, max_side / float(max(w, h)), (max_pixels / float(w * h)) ** 0.5)
+    tw = max(step, (int((w * scale) // step)) * step)
+    th = max(step, (int((h * scale) // step)) * step)
     return (tw, th)
 
 
@@ -212,6 +215,26 @@ def models_detail(path: str, model: str, out_path: str) -> str:
     return out_path
 
 
+def models_upscale(path: str, width: int, height: int, out_path: str, *, model: str = "realplksr-nomos") -> str:
+    """AI-upscale a `flux3-klein` detail output via `strata-models` `upscale` role (`realplksr-nomos`) to `(width, height)`."""
+    result = sm.run(
+        "upscale",
+        {"image": path, "out": out_path, "width": int(width), "height": int(height)},
+        model=model,
+        app=APP,
+    )
+    up_path = str(result.get("path") or out_path)
+    if not up_path or not os.path.isfile(up_path):
+        raise RuntimeError(f"upscale returned no file for {model}")
+    if os.path.abspath(up_path) != os.path.abspath(out_path):
+        img = cv2.imread(up_path, cv2.IMREAD_COLOR)
+        if img is None:
+            raise RuntimeError(f"cannot read upscaled image {up_path}")
+        if not cv2.imwrite(out_path, img):
+            raise RuntimeError(f"cannot write upscaled image {out_path}")
+    return out_path
+
+
 def enhance_photo(
     src_path: str,
     out_path: str,
@@ -222,10 +245,14 @@ def enhance_photo(
     detail_model: str | None = None,
     mid_alpha: float = 0.30,
     grain_keep: float = 0.80,
+    target_long_side: int | None = 3840,
+    upscale_min_ratio: float = 1.6,
+    grain_target_sigma: float = 1.4,
     classify: ClassifyFn = models_classify,
     read_back: BackFn = models_read_back,
     colour: ColourFn = models_colour,
     detail: DetailFn = models_detail,
+    upscale_detail: UpscaleFn | None = models_upscale,
 ) -> dict[str, Any]:
     """Enhance one merged scanned photograph from `src_path` to `out_path`, reading handwriting on photo backs."""
     bgr = cast("np.ndarray[Any, np.dtype[np.uint8]] | None", cv2.imread(src_path, cv2.IMREAD_COLOR))
@@ -243,8 +270,15 @@ def enhance_photo(
     wb_gains = colour(src_path) if use_colour_estimate else None
     plan = tone.plan_photo_enhance(context, wb_gain_rgb=wb_gains or (1.0, 1.0, 1.0))
 
+    upscale_ratio = 1.0
+    if target_long_side is not None and target_long_side > 0:
+        bgr, upscale_ratio = tone.upscale_base_if_small(
+            bgr, target_long_side=target_long_side, min_ratio=upscale_min_ratio
+        )
+
     enhanced = tone.apply_tone(bgr, plan.tone)
     used_detail = False
+    used_detail_upscale = False
     if detail_model is not None:
         with tempfile.TemporaryDirectory(prefix="stratascan-enhance-") as td:
             in_tmp = os.path.join(td, "tone.png")
@@ -254,8 +288,24 @@ def enhance_photo(
             ai_path = detail(in_tmp, detail_model, ai_tmp)
             ai_bgr = cast("np.ndarray[Any, np.dtype[np.uint8]] | None", cv2.imread(ai_path, cv2.IMREAD_COLOR))
             if ai_bgr is not None:
+                eh, ew = int(enhanced.shape[0]), int(enhanced.shape[1])
+                if upscale_detail is not None and max(eh, ew) > max(int(ai_bgr.shape[0]), int(ai_bgr.shape[1])):
+                    up_tmp = os.path.join(td, "ai_up.png")
+                    try:
+                        up_path = upscale_detail(ai_path, ew, eh, up_tmp)
+                        up_bgr = cast(
+                            "np.ndarray[Any, np.dtype[np.uint8]] | None", cv2.imread(up_path, cv2.IMREAD_COLOR)
+                        )
+                        if up_bgr is not None:
+                            ai_bgr = up_bgr
+                            used_detail_upscale = True
+                    except (RuntimeError, OSError, sm.Unavailable, sm.JobFailed):
+                        pass
                 enhanced = tone.frequency_blend_detail(enhanced, ai_bgr, mid_alpha=mid_alpha, grain_keep=grain_keep)
                 used_detail = True
+
+    if upscale_ratio > 1.1:
+        enhanced = tone.restore_upscale_grain(enhanced, upscale_ratio, max_target_sigma=grain_target_sigma)
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     if not cv2.imwrite(out_path, enhanced):
@@ -267,4 +317,6 @@ def enhance_photo(
         "tone": asdict(plan.tone),
         "wb_gains": list(wb_gains) if wb_gains is not None else None,
         "detail_model": detail_model if used_detail else None,
+        "detail_upscaled": used_detail_upscale,
+        "upscale_ratio": round(upscale_ratio, 3),
     }

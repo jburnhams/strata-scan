@@ -2,6 +2,12 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-12-12
+
+**Auto-4K Lanczos4 base upscale, `realplksr-nomos` FLUX detail upscaling, and upscale-proportional film grain (1.4 L)**
+- `src/stratascan/enhance.py`: auto-upscale low-resolution photo bases toward 4K (`3840` long side, `min_ratio=1.6`) via `strata_python.tone.upscale_base_if_small` (leaving 600 DPI flatbed scans untouched), cap `flux3-klein` dimensions to `max_side=1408` and `1.3 MP` pixel budget for 12 GB VRAM safety, AI-upscale `flux3-klein` outputs via `strata-models` `upscale` role (`realplksr-nomos`, `models_upscale`) before `frequency_blend_detail`, and restore organic film grain proportionally to upscale ratio (`max_target_sigma=1.4` via `strata_python.tone.restore_upscale_grain`).
+- `pyproject.toml`, `tests/unit/test_enhance.py`: bump to `strata-python[db,vision]>=0.7.13,<0.8` and add unit coverage for `models_upscale`, auto-upscale, and grain restore.
+
 ## 2026-12-11
 
 **Period-faithful photo enhancement (`enhance`), phone/camera print rectification (`--mode camera`), and photo-back handwriting metadata**
