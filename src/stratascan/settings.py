@@ -49,7 +49,7 @@ SETTINGS = Settings(
         Setting("layout_fallback", default="claude-opus-5-5-api", normalise=model_or_off),
         Setting("handwriting", default="claude-sonnet-5-5-api", normalise=model_or_off),
         Setting("orient", default="small", normalise=model_or_off),
-        Setting("enhance_context", default="small", normalise=model_or_off),
+        Setting("enhance_context", default="decide", normalise=model_or_off),
         Setting("enhance_detail", default="off", normalise=model_or_off),
     ],
 )

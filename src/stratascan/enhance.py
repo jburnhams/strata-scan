@@ -55,8 +55,67 @@ def _parse_json(raw: str) -> dict[str, Any]:
     return cast("dict[str, Any]", data)
 
 
+DECIDE_QUESTIONS: dict[str, dict[str, Any]] = {
+    "side": {
+        "type": "choice",
+        "instructions": "Front photograph or back of print?",
+        "criteria": {
+            "front": "The photographic image side",
+            "back": "The paper back with handwriting, stamps, or blank paper",
+        },
+    },
+    "medium": {
+        "type": "choice",
+        "instructions": "Photographic medium?",
+        "criteria": {
+            "colour_print": "Colour paper print",
+            "bw_print": "Black and white print",
+            "slide_reversal": "Slide or reversal film",
+            "handwritten_back": "Back of photograph",
+        },
+    },
+    "lighting": {
+        "type": "choice",
+        "instructions": "Primary lighting?",
+        "criteria": {
+            "daylight_sun": "Outdoor sunlight",
+            "daylight_overcast": "Outdoor overcast or shade",
+            "indoor_flash": "Indoor camera flash",
+            "indoor_tungsten": "Warm indoor bulbs",
+            "low_light": "Dim or night lighting",
+        },
+    },
+    "yellow_cast": {"type": "noul", "instructions": "Noticeable yellow or amber aging cast?"},
+    "magenta_cast": {"type": "noul", "instructions": "Noticeable magenta or pink colour shift?"},
+    "crushed_shadows": {"type": "noul", "instructions": "Dark or crushed shadows needing local shadow lift?"},
+    "blown_highlights": {"type": "noul", "instructions": "Bright or clipped highlights needing recovery?"},
+}
+
+
 def models_classify(path: str, model: str) -> dict[str, Any]:
-    """Classify a scanned photo's side, era, medium, lighting, setting and issues via `strata-models`."""
+    """Classify a scanned photo's side, medium, lighting, and issues via `strata-models` (`decide` or `vision-language`)."""
+    if model == "decide":
+        result = sm.run(
+            "decide",
+            {
+                "state": "Classify this scanned photograph for period-faithful enhancement.",
+                "images": [path],
+                "questions": DECIDE_QUESTIONS,
+            },
+            app=APP,
+        )
+        ans = cast("dict[str, dict[str, Any]]", result.get("answers") or {})
+        issues = [
+            key
+            for key in ("yellow_cast", "magenta_cast", "crushed_shadows", "blown_highlights")
+            if float(ans.get(key, {}).get("noul", 0.0)) >= 0.55
+        ]
+        return {
+            "side": str(ans.get("side", {}).get("choice") or "front"),
+            "medium": str(ans.get("medium", {}).get("choice") or "colour_print"),
+            "lighting": str(ans.get("lighting", {}).get("choice") or "daylight_sun"),
+            "issues": issues,
+        }
     params: dict[str, Any] = {
         "image": path,
         "preset": "photo-context-v1",

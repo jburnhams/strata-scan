@@ -40,6 +40,18 @@ def test_models_wrappers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
 
     def fake_run(role: str, params: dict[str, Any], *, model: str | None = None, app: str = "") -> dict[str, Any]:
         calls.append((role, params, model))
+        if role == "decide":
+            return {
+                "answers": {
+                    "side": {"choice": "front", "confidence": 0.99},
+                    "medium": {"choice": "colour_print", "confidence": 0.97},
+                    "lighting": {"choice": "daylight_sun", "confidence": 0.93},
+                    "yellow_cast": {"noul": 0.72},
+                    "magenta_cast": {"noul": 0.1},
+                    "crushed_shadows": {"noul": 0.88},
+                    "blown_highlights": {"noul": 0.2},
+                }
+            }
         if role == "vision-language":
             return {
                 "text": '{"side": "front", "era": "1980s", "medium": "colour_print", "lighting": "daylight_sun", "setting": "outdoor", "issues": []}'
@@ -51,6 +63,12 @@ def test_models_wrappers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
         raise AssertionError(role)
 
     monkeypatch.setattr(enhance.sm, "run", fake_run)
+    assert enhance.models_classify(str(gen_img), "decide") == {
+        "side": "front",
+        "medium": "colour_print",
+        "lighting": "daylight_sun",
+        "issues": ["yellow_cast", "crushed_shadows"],
+    }
     # Model group omits temperature; local model includes temperature=0.0
     ctx = enhance.models_classify(str(gen_img), "small")
     assert ctx["side"] == "front"
