@@ -10,6 +10,7 @@ from typing import Any
 import cv2
 import numpy as np
 import pytest
+from PIL import Image
 from strata_python import photo_meta
 
 from stratascan import enhance, files, pipeline, settings, store
@@ -388,8 +389,12 @@ def test_photo_back_metadata_pairing_filenames_and_png_embedding(
     for sub in ("photos", "enhanced"):
         f_path = os.path.join(out_dir, sub, front_name)
         b_path = os.path.join(out_dir, sub, back_name)
+        f_jpg = os.path.splitext(f_path)[0] + ".jpg"
+        b_jpg = os.path.splitext(b_path)[0] + ".jpg"
         assert os.path.isfile(f_path)
         assert os.path.isfile(b_path)
+        assert os.path.isfile(f_jpg)
+        assert os.path.isfile(b_jpg)
         f_meta = photo_meta.read_photo_metadata(f_path)
         b_meta = photo_meta.read_photo_metadata(b_path)
         assert f_meta["Creation Time"] == "1989-08"
@@ -397,6 +402,11 @@ def test_photo_back_metadata_pairing_filenames_and_png_embedding(
         assert f_meta["photo_back"]["people"] == ["Alice"]
         assert b_meta["photo_back"]["side"] == "back"
         assert b_meta["photo_back"]["date"]["quarter"] == 3
+        with Image.open(f_jpg) as jim:
+            exif = jim.getexif()
+            assert "Alice" in str(exif.get(0x010E, ""))
+            assert "August 1989" in str(exif.get(0x010E, ""))
+            assert b"Meadow Park" in bytes(exif.get_ifd(0x8769).get(0x9286, b""))
 
 
 def test_camera_mode_retries_on_low_confidence(tmp_path: Path) -> None:

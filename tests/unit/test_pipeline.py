@@ -1112,13 +1112,16 @@ def test_photos_mode_crops_pairs_merges_orients_and_exports(tmp_path):
     assert ps[1].ocr["paired_scan_id"] is not None
     assert ps[2].ocr is not None
     assert ps[2].ocr["paired_scan_id"] is None
-    # Exported photos stay in adjacent filename order inside export/photos/ and book.zip
+    # Exported photos stay in adjacent filename order inside export/photos/ and book.zip (PNG + companion JPEG)
     export_photos = os.path.join(os.path.dirname(files.export(book_id, "x")), "photos")
-    assert sorted(os.listdir(export_photos)) == ["001.png", "002.png", "003.png"]
+    assert sorted(os.listdir(export_photos)) == ["001.jpg", "001.png", "002.jpg", "002.png", "003.jpg", "003.png"]
     with zipfile.ZipFile(files.export(book_id, "book.zip")) as z:
         assert "photos/001.png" in z.namelist()
+        assert "photos/001.jpg" in z.namelist()
         assert "photos/002.png" in z.namelist()
+        assert "photos/002.jpg" in z.namelist()
         assert "photos/003.png" in z.namelist()
+        assert "photos/003.jpg" in z.namelist()
 
     # Manual re-render on a single page uses the saved merged PNG (does not revert to a single raw scan)
     with store.session() as s:

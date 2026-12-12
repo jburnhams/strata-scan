@@ -377,6 +377,36 @@ def stands(book_id: int, p: Page) -> bool:
     return os.path.isfile(files.rebuilt_pdf(book_id, p.id))
 
 
+PHOTO_JPEG_QUALITY = 95
+
+
+def _write_photo_pair(
+    src_path: str,
+    dst_png: str,
+    back_meta: photo_meta.PhotoBackMeta | None,
+    *,
+    side: str | None = None,
+) -> None:
+    """Write a lossless PNG and a high-quality companion JPEG (`quality=95`, 4:4:4), preserving embedded EXIF."""
+    if back_meta is not None and back_meta.has_content():
+        photo_meta.write_photo_with_metadata(src_path, dst_png, back_meta, side=side)
+    else:
+        shutil.copyfile(src_path, dst_png)
+    dst_jpg = os.path.splitext(dst_png)[0] + ".jpg"
+    with Image.open(dst_png) as im:
+        im.load()
+        exif = im.getexif()
+        save_kwargs: dict[str, Any] = {
+            "format": "JPEG",
+            "quality": PHOTO_JPEG_QUALITY,
+            "subsampling": 0,
+            "optimize": True,
+        }
+        if len(exif) > 0:
+            save_kwargs["exif"] = exif.tobytes()
+        im.convert("RGB").save(dst_jpg, **save_kwargs)
+
+
 def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) -> dict[str, str]:
     book, pages, figs, dpi = load(book_id)
     total = len(pages) + 3
@@ -417,19 +447,13 @@ def write_all(book_id: int, progress: Callable[[int, int], None] | None = None) 
             src_photo = files.page_png(book_id, p.id)
             if os.path.isfile(src_photo):
                 dst_photo = os.path.join(out_dir, "photos", photo_name)
-                if has_back:
-                    photo_meta.write_photo_with_metadata(src_photo, dst_photo, back_meta, side=side)
-                else:
-                    shutil.copyfile(src_photo, dst_photo)
+                _write_photo_pair(src_photo, dst_photo, back_meta if has_back else None, side=side)
             if any_enhanced:
                 enh = files.enhanced_png(book_id, p.id)
                 src_enh = enh if os.path.isfile(enh) else src_photo
                 if os.path.isfile(src_enh):
                     dst_enh = os.path.join(out_dir, "enhanced", photo_name)
-                    if has_back:
-                        photo_meta.write_photo_with_metadata(src_enh, dst_enh, back_meta, side=side)
-                    else:
-                        shutil.copyfile(src_enh, dst_enh)
+                    _write_photo_pair(src_enh, dst_enh, back_meta if has_back else None, side=side)
         pf = figs.get(p.id, [])
         for k, f in enumerate(pf, 1):
             src = files.figure_png(book_id, f.id)
