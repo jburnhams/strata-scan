@@ -166,7 +166,7 @@ def parse_decide_orient(result: Any) -> int | None:
 def orient_call(path: str, model: str, *, prompt: str = VLM_PROMPT) -> tuple[str, dict[str, Any], str]:
     """The `(role, params, model)` that asks for `path`'s orientation: `decide` for the model `decide`, else `vision-language`."""
     if model == DECIDE_MODEL:
-        return "decide", decide_orient_params(path), DECIDE_MODEL
+        return "decide", decide_orient_params(path), None
     return "vision-language", vlm_orient_params(path, model, prompt=prompt), model
 
 
@@ -177,7 +177,7 @@ def vlm_orient(path: str, run_model: layout.RunFn, model: str, *, prompt: str = 
     (the app owns the fallback) when that role is unavailable or does not answer."""
     if model == DECIDE_MODEL:
         try:
-            turn = parse_decide_orient(run_model("decide", decide_orient_params(path), DECIDE_MODEL))
+            turn = parse_decide_orient(run_model("decide", decide_orient_params(path), None))
         except layout.CallError as e:
             log.warning("orientation decide call failed on %s: %s", path, e)
             turn = None

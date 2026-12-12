@@ -112,6 +112,13 @@ def orient_model() -> str | None:
     return None if v == "off" else v
 
 
+def reader_model() -> str:
+    """A vision-language model or group for the calls that read a picture (camera corners, photo backs) beside orientation: `orient`, unless
+    that is `decide` (a role, not a reader) or off, then `small`."""
+    v = orient_model()
+    return "small" if v in (None, "decide") else v
+
+
 def enhance_context_model() -> str | None:
     """The vision-language model or model group (default `small`) for `photo-context-v1` enhancement planning, or None when off."""
     v = str(SETTINGS.get("enhance_context"))

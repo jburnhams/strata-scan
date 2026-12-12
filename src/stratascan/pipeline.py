@@ -718,7 +718,7 @@ class Runner:
         active = [sc for sc in scans if sc.id not in protected]
         if not active:
             return
-        corner_model = settings.orient_model() or "small"
+        corner_model = settings.reader_model()
         rectified: dict[int, tuple[geometry.Image, dict[str, Any]]] = {}
 
         def rectify_one(sc: Scan) -> None:
@@ -1805,7 +1805,7 @@ class Runner:
             todo = list(s.scalars(q))
         ctx_model = settings.enhance_context_model()
         det_model = settings.enhance_detail_model()
-        back_model = (settings.orient_model() or "small") if (book.mode == "photos" and ctx_model is not None) else None
+        back_model = settings.reader_model() if (book.mode == "photos" and ctx_model is not None) else None
 
         def one(page: Page) -> None:
             src = files.page_png(book_id, page.id)
