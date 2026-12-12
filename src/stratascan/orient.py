@@ -163,7 +163,7 @@ def parse_decide_orient(result: Any) -> int | None:
     return None if cw is None else osd_to_ccw(cw)
 
 
-def orient_call(path: str, model: str, *, prompt: str = VLM_PROMPT) -> tuple[str, dict[str, Any], str]:
+def orient_call(path: str, model: str, *, prompt: str = VLM_PROMPT) -> tuple[str, dict[str, Any], str | None]:
     """The `(role, params, model)` that asks for `path`'s orientation: `decide` for the model `decide`, else `vision-language`."""
     if model == DECIDE_MODEL:
         return "decide", decide_orient_params(path), None
