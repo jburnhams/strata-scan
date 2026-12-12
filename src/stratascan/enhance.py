@@ -23,7 +23,7 @@ from typing import Any, cast
 
 import cv2
 import numpy as np
-from strata_python import tone
+from strata_python import photo_meta, tone
 from strata_python.clients import models as sm
 
 APP = "strata-scan"
@@ -35,6 +35,7 @@ DETAIL_PROMPT = (
 )
 
 ClassifyFn = Callable[[str, str], dict[str, Any]]
+BackFn = Callable[[str, str], dict[str, Any]]
 CornersFn = Callable[[str, str], Mapping[str, Sequence[float]]]
 ColourFn = Callable[[str], tuple[float, float, float] | None]
 DetailFn = Callable[[str, str, str], str]
@@ -127,6 +128,20 @@ def models_classify(path: str, model: str) -> dict[str, Any]:
     return _parse_json(str(result.get("text") or ""))
 
 
+def models_read_back(path: str, model: str) -> dict[str, Any]:
+    """Read handwritten notes, date, location, and people from a photo back via `strata-models` (`photo-back-v1`)."""
+    params: dict[str, Any] = {
+        "image": path,
+        "preset": "photo-back-v1",
+        "max_tokens": 2048,
+    }
+    if model not in MODEL_GROUPS and not model.endswith("-api"):
+        params["temperature"] = 0.0
+    result = sm.run("vision-language", params, model=model, app=APP)
+    parsed = _parse_json(str(result.get("text") or ""))
+    return photo_meta.normalize_back_meta(parsed).to_dict()
+
+
 def models_corners(path: str, model: str) -> dict[str, list[float]]:
     """Locate normalized `0..1000` print corners (`tl`, `tr`, `br`, `bl`) in a phone/camera photo via `strata-models`."""
     params: dict[str, Any] = {
@@ -161,11 +176,27 @@ def models_colour(path: str) -> tuple[float, float, float] | None:
     return None
 
 
+def _detail_dimensions(path: str, *, max_side: int = 1280, step: int = 16) -> tuple[int, int] | None:
+    """Compute aspect-ratio-matched `(width, height)` (multiples of `step`) for `image-generate`."""
+    img = cv2.imread(path, cv2.IMREAD_COLOR)
+    if img is None or img.shape[0] <= 0 or img.shape[1] <= 0:
+        return None
+    h, w = int(img.shape[0]), int(img.shape[1])
+    scale = min(1.0, max_side / float(max(w, h)))
+    tw = max(step, round((w * scale) / step) * step)
+    th = max(step, round((h * scale) / step) * step)
+    return (tw, th)
+
+
 def models_detail(path: str, model: str, out_path: str) -> str:
     """Run `strata-models` `image-generate` conditioned on `path` and return the generated image path."""
+    params: dict[str, Any] = {"prompt": DETAIL_PROMPT, "ref_images": [path]}
+    dims = _detail_dimensions(path)
+    if dims is not None:
+        params["width"], params["height"] = dims
     result = sm.run(
         "image-generate",
-        {"prompt": DETAIL_PROMPT, "ref_images": [path]},
+        params,
         model=model,
         app=APP,
     )
@@ -176,7 +207,8 @@ def models_detail(path: str, model: str, out_path: str) -> str:
         img = cv2.imread(gen_path, cv2.IMREAD_COLOR)
         if img is None:
             raise RuntimeError(f"cannot read generated image {gen_path}")
-        cv2.imwrite(out_path, img)
+        if not cv2.imwrite(out_path, img):
+            raise RuntimeError(f"cannot write generated image {out_path}")
     return out_path
 
 
@@ -185,24 +217,31 @@ def enhance_photo(
     out_path: str,
     *,
     context_model: str | None = "small",
+    back_model: str | None = None,
     use_colour_estimate: bool = True,
     detail_model: str | None = None,
-    mid_alpha: float = 0.35,
-    grain_keep: float = 0.90,
+    mid_alpha: float = 0.30,
+    grain_keep: float = 0.80,
     classify: ClassifyFn = models_classify,
+    read_back: BackFn = models_read_back,
     colour: ColourFn = models_colour,
     detail: DetailFn = models_detail,
 ) -> dict[str, Any]:
-    """Enhance one merged scanned photograph from `src_path` to `out_path`, skipping photo backs."""
+    """Enhance one merged scanned photograph from `src_path` to `out_path`, reading handwriting on photo backs."""
     bgr = cast("np.ndarray[Any, np.dtype[np.uint8]] | None", cv2.imread(src_path, cv2.IMREAD_COLOR))
     if bgr is None:
         raise RuntimeError(f"cannot read photo {src_path}")
 
     context: Mapping[str, Any] = classify(src_path, context_model) if context_model is not None else {}
+    initial_plan = tone.plan_photo_enhance(context)
+    if initial_plan.skip:
+        info: dict[str, Any] = {"skipped": True, "reason": initial_plan.reason, "context": dict(context)}
+        if back_model is not None:
+            info["back"] = read_back(src_path, back_model)
+        return info
+
     wb_gains = colour(src_path) if use_colour_estimate else None
     plan = tone.plan_photo_enhance(context, wb_gain_rgb=wb_gains or (1.0, 1.0, 1.0))
-    if plan.skip:
-        return {"skipped": True, "reason": plan.reason, "context": dict(context)}
 
     enhanced = tone.apply_tone(bgr, plan.tone)
     used_detail = False
@@ -210,7 +249,8 @@ def enhance_photo(
         with tempfile.TemporaryDirectory(prefix="stratascan-enhance-") as td:
             in_tmp = os.path.join(td, "tone.png")
             ai_tmp = os.path.join(td, "ai.png")
-            cv2.imwrite(in_tmp, enhanced)
+            if not cv2.imwrite(in_tmp, enhanced):
+                raise RuntimeError(f"cannot write temporary enhanced image {in_tmp}")
             ai_path = detail(in_tmp, detail_model, ai_tmp)
             ai_bgr = cast("np.ndarray[Any, np.dtype[np.uint8]] | None", cv2.imread(ai_path, cv2.IMREAD_COLOR))
             if ai_bgr is not None:
@@ -218,7 +258,8 @@ def enhance_photo(
                 used_detail = True
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    cv2.imwrite(out_path, enhanced)
+    if not cv2.imwrite(out_path, enhanced):
+        raise RuntimeError(f"cannot write enhanced photo {out_path}")
     return {
         "skipped": False,
         "reason": plan.reason,

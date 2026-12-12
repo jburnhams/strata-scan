@@ -44,6 +44,7 @@ from typing import Any, cast
 import cv2
 import numpy as np
 from sqlalchemy import delete, func, select, update
+from strata_python import photo_meta
 from strata_python import scan as scanlib
 from strata_python.clients import models as sm
 
@@ -199,6 +200,7 @@ class Runner:
         osd: orient.OsdFn | None = orient.tesseract_osd,
         enhance_photo: Callable[..., dict[str, Any]] = enhance.enhance_photo,
         corners: enhance.CornersFn = enhance.models_corners,
+        read_back: enhance.BackFn = enhance.models_read_back,
     ) -> None:
         self.ocr = ocr
         self.correct: CorrectFn | None = correct
@@ -207,6 +209,7 @@ class Runner:
         self.osd: orient.OsdFn | None = osd
         self.enhance_photo = enhance_photo
         self.corners = corners
+        self.read_back = read_back
         self._q: deque[Task] = deque()
         self._cv = threading.Condition()
         self._busy = False
@@ -581,7 +584,16 @@ class Runner:
                 self._progress(book_id, error=f"{len(errors)} photo(s) failed: {errors[0]}")
             return
 
-        active = [sc for sc in scans if sc.id not in hand]
+        # Protect secondary scans paired with any manually edited photo page
+        protected = set(hand)
+        if protected:
+            with store.session() as s:
+                for p in s.scalars(select(Page).where(Page.book_id == book_id, Page.scan_id.in_(protected))):
+                    paired_id = (p.ocr or {}).get("paired_scan_id")
+                    if isinstance(paired_id, int):
+                        protected.add(paired_id)
+
+        active = [sc for sc in scans if sc.id not in protected]
         if not active:
             return
 
@@ -629,25 +641,38 @@ class Runner:
                 )
 
         errors += self._each(book_id, list(enumerate(pairs)), merge_one)
+        crops.clear()  # release full-resolution raw crops before DB/orient/render
+
+        # Only delete and replace pages for scans that succeeded, preserving existing pages on failure
+        replaced_scan_ids: set[int] = set()
+        for idx, pair in enumerate(pairs):
+            if idx not in merged_by_idx:
+                continue
+            replaced_scan_ids.add(cropped_scans[pair.primary].id)
+            if pair.secondary is not None:
+                replaced_scan_ids.add(cropped_scans[pair.secondary].id)
 
         created_ids: list[int] = []
-        active_ids = [sc.id for sc in active]
         with store.session() as s:
-            old = list(s.scalars(select(Page.id).where(Page.book_id == book_id, Page.scan_id.in_(active_ids))))
-            s.execute(delete(Page).where(Page.book_id == book_id, Page.scan_id.in_(active_ids)))
-            for pid in old:
-                files.remove(
-                    files.page_png(book_id, pid),
-                    files.merged_png(book_id, pid),
-                    files.preview(book_id, "page", pid),
-                    files.preview(book_id, "thumb", pid),
-                    files.ocr_pdf(book_id, pid),
-                    files.rebuilt_pdf(book_id, pid),
+            if replaced_scan_ids:
+                old = list(
+                    s.scalars(select(Page.id).where(Page.book_id == book_id, Page.scan_id.in_(replaced_scan_ids)))
                 )
+                s.execute(delete(Page).where(Page.book_id == book_id, Page.scan_id.in_(replaced_scan_ids)))
+                for pid in old:
+                    files.remove(
+                        files.page_png(book_id, pid),
+                        files.merged_png(book_id, pid),
+                        files.enhanced_png(book_id, pid),
+                        files.preview(book_id, "page", pid),
+                        files.preview(book_id, "thumb", pid),
+                        files.ocr_pdf(book_id, pid),
+                        files.rebuilt_pdf(book_id, pid),
+                    )
             for idx, pair in enumerate(pairs):
                 if idx not in merged_by_idx:
                     continue
-                img, meta = merged_by_idx[idx]
+                img, meta = merged_by_idx.pop(idx)
                 primary = cropped_scans[pair.primary]
                 h, w = int(img.shape[0]), int(img.shape[1])
                 p = Page(
@@ -684,7 +709,16 @@ class Runner:
                 self._progress(book_id, error=f"{len(errors)} photo(s) failed: {errors[0]}")
             return
 
-        active = [sc for sc in scans if sc.id not in hand]
+        # Protect secondary scans paired with any manually edited photo page
+        protected = set(hand)
+        if protected:
+            with store.session() as s:
+                for p in s.scalars(select(Page).where(Page.book_id == book_id, Page.scan_id.in_(protected))):
+                    paired_id = (p.ocr or {}).get("paired_scan_id")
+                    if isinstance(paired_id, int):
+                        protected.add(paired_id)
+
+        active = [sc for sc in scans if sc.id not in protected]
         if not active:
             return
         corner_model = settings.orient_model() or "small"
@@ -695,33 +729,49 @@ class Runner:
             img = read_image(src)
             corners_norm = self.corners(src, corner_model)
             res = scanlib.rectify_photo_quad(img, corners_norm)
+            conf = float(getattr(res, "confidence", 0.9))
+            used_model = corner_model
+            if conf < 0.75:
+                fallback_model = "medium" if corner_model == "small" else "small"
+                try:
+                    retry_norm = self.corners(src, fallback_model)
+                    res_retry = scanlib.rectify_photo_quad(img, retry_norm)
+                    if float(getattr(res_retry, "confidence", 0.0)) > conf:
+                        res = res_retry
+                        conf = float(getattr(res_retry, "confidence", conf))
+                        used_model = fallback_model
+                except Exception:
+                    log.warning("camera corner fallback (%s) failed for scan %d", fallback_model, sc.id, exc_info=True)
             rectified[sc.id] = (
                 res.image,
                 {
                     "mode": "camera",
                     "corners": [list(c) for c in res.corners],
                     "snapped_sides": list(res.snapped_sides),
+                    "confidence": round(conf, 3),
+                    "corner_model": used_model,
                 },
             )
 
         errors = self._each(book_id, active, rectify_one)
         created_ids: list[int] = []
-        active_ids = [sc.id for sc in active]
+        succeeded_ids = list(rectified)
         with store.session() as s:
-            old = list(s.scalars(select(Page.id).where(Page.book_id == book_id, Page.scan_id.in_(active_ids))))
-            s.execute(delete(Page).where(Page.book_id == book_id, Page.scan_id.in_(active_ids)))
-            for pid in old:
-                files.remove(
-                    files.page_png(book_id, pid),
-                    files.merged_png(book_id, pid),
-                    files.enhanced_png(book_id, pid),
-                    files.preview(book_id, "page", pid),
-                    files.preview(book_id, "thumb", pid),
-                )
+            if succeeded_ids:
+                old = list(s.scalars(select(Page.id).where(Page.book_id == book_id, Page.scan_id.in_(succeeded_ids))))
+                s.execute(delete(Page).where(Page.book_id == book_id, Page.scan_id.in_(succeeded_ids)))
+                for pid in old:
+                    files.remove(
+                        files.page_png(book_id, pid),
+                        files.merged_png(book_id, pid),
+                        files.enhanced_png(book_id, pid),
+                        files.preview(book_id, "page", pid),
+                        files.preview(book_id, "thumb", pid),
+                    )
             for sc in active:
                 if sc.id not in rectified:
                     continue
-                img, meta = rectified[sc.id]
+                img, meta = rectified.pop(sc.id)
                 h, w = int(img.shape[0]), int(img.shape[1])
                 p = Page(
                     book_id=book_id,
@@ -733,7 +783,7 @@ class Runner:
                     crop_y=0,
                     crop_w=w,
                     crop_h=h,
-                    confidence=0.9,
+                    confidence=float(meta.get("confidence", 0.9)),
                     kind="picture",
                     ocr=meta,
                 )
@@ -811,6 +861,11 @@ class Runner:
         if not todo:
             raise StageError("the book has no pages: find them first")
         if mode in PHOTO_MODES:
+            unrendered = [p for p in todo if not p.rendered]
+            if unrendered:
+                errors = self._each(book_id, unrendered, lambda p: render(p))
+                if errors:
+                    self._progress(book_id, error=f"{len(errors)} photo(s) failed: {errors[0]}")
             return
         if mode == "handwritten":
             self._read_handwritten(book_id, todo)
@@ -1759,6 +1814,7 @@ class Runner:
             todo = list(s.scalars(q))
         ctx_model = settings.enhance_context_model()
         det_model = settings.enhance_detail_model()
+        back_model = (settings.orient_model() or "small") if (book.mode == "photos" and ctx_model is not None) else None
 
         def one(page: Page) -> None:
             src = files.page_png(book_id, page.id)
@@ -1769,7 +1825,9 @@ class Runner:
                 src,
                 out,
                 context_model=ctx_model,
+                back_model=back_model,
                 detail_model=det_model,
+                read_back=self.read_back,
             )
             if info.get("skipped"):
                 files.remove(out)
@@ -1779,10 +1837,45 @@ class Runner:
                     meta = dict(row.ocr or {})
                     meta["enhance"] = info
                     row.ocr = meta
+                    back_raw = info.get("back")
+                    if isinstance(back_raw, dict) and not row.text_edited:
+                        back_dict = cast("dict[str, Any]", back_raw)
+                        transcription = str(back_dict.get("transcription") or "").strip()
+                        if transcription:
+                            row.text = transcription
 
         errors = self._each(book_id, todo, one, at_once=1 if det_model else None)
+        if book.mode == "photos":
+            self._pair_photo_backs(book_id)
         if errors:
             self._progress(book_id, error=f"{len(errors)} photo(s) failed to enhance: {errors[0]}")
+
+    def _pair_photo_backs(self, book_id: int) -> None:
+        """Propagate extracted handwriting metadata from each photo back onto its immediately preceding front photo."""
+        with store.session() as s:
+            ordered = list(
+                s.scalars(select(Page).where(Page.book_id == book_id, Page.kind != "skip").order_by(Page.position))
+            )
+            for idx in range(1, len(ordered)):
+                back_page = ordered[idx]
+                front_page = ordered[idx - 1]
+                back_enh = cast("dict[str, Any]", (back_page.ocr or {}).get("enhance") or {})
+                back_side = cast("dict[str, Any]", back_enh.get("context") or {}).get("side")
+                back_data_raw = back_enh.get("back")
+                if back_side != "back" or not isinstance(back_data_raw, dict):
+                    continue
+                back_data = cast("dict[str, Any]", back_data_raw)
+                if not photo_meta.normalize_back_meta(back_data).has_content():
+                    continue
+                front_ocr = dict(front_page.ocr or {})
+                front_enh = dict(cast("dict[str, Any]", front_ocr.get("enhance") or {}))
+                front_side = cast("dict[str, Any]", front_enh.get("context") or {}).get("side")
+                if front_side == "back":
+                    continue
+                front_enh["back"] = dict(back_data)
+                front_enh["back_source_page_id"] = back_page.id
+                front_ocr["enhance"] = front_enh
+                front_page.ocr = front_ocr
 
     def stage_export(self, book_id: int, pages: tuple[int, ...] | None = None) -> None:
         export.write_all(book_id, lambda d, t: self._progress(book_id, done=d, total=t))
