@@ -496,10 +496,7 @@ class Runner:
                 prev = files.preview(book_id, "scan", scan.id)
                 preview_of[scan.id] = prev if os.path.isfile(prev) else os.path.join(files.book_dir(book_id), scan.file)
             orient_calls: list[ahead.Call] = (
-                [
-                    ("vision-language", orient.vlm_orient_params(preview_of[scan.id], vlm_model), vlm_model)
-                    for scan in unsure
-                ]
+                [orient.orient_call(preview_of[scan.id], vlm_model) for scan in unsure]
                 if self.run_model is layout.models_run
                 else []
             )
@@ -721,7 +718,7 @@ class Runner:
         active = [sc for sc in scans if sc.id not in protected]
         if not active:
             return
-        corner_model = settings.orient_model() or "small"
+        corner_model = settings.reader_model()
         rectified: dict[int, tuple[geometry.Image, dict[str, Any]]] = {}
 
         def rectify_one(sc: Scan) -> None:
@@ -801,13 +798,7 @@ class Runner:
         if created_ids and self.run_model is not None and vlm_model is not None:
             orient_calls: list[ahead.Call] = (
                 [
-                    (
-                        "vision-language",
-                        orient.vlm_orient_params(
-                            files.preview(book_id, "page", pid), vlm_model, prompt=orient.PHOTO_VLM_PROMPT
-                        ),
-                        vlm_model,
-                    )
+                    orient.orient_call(files.preview(book_id, "page", pid), vlm_model, prompt=orient.PHOTO_VLM_PROMPT)
                     for pid in created_ids
                 ]
                 if self.run_model is layout.models_run
@@ -1814,7 +1805,7 @@ class Runner:
             todo = list(s.scalars(q))
         ctx_model = settings.enhance_context_model()
         det_model = settings.enhance_detail_model()
-        back_model = (settings.orient_model() or "small") if (book.mode == "photos" and ctx_model is not None) else None
+        back_model = settings.reader_model() if (book.mode == "photos" and ctx_model is not None) else None
 
         def one(page: Page) -> None:
             src = files.page_png(book_id, page.id)

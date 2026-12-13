@@ -952,9 +952,11 @@ def test_detect_rotates_upside_down_and_falls_back_to_vlm(tmp_path):
     asked: list[str] = []
 
     def fake_vlm(role: str, params: dict, _model: str | None):
-        assert role == "vision-language"
-        asked.append(params["image"])
-        return {"text": "90"}  # 90° CW -> -90° CCW
+        assert role == "decide"
+        asked.append(params["state"][0]["path"])
+        return {
+            "results": {"top": {"status": "ok", "answer": {"option": "left"}}}
+        }  # top at the left -> 90° CW -> -90° CCW
 
     r = pipeline.Runner(ocr=tesseract_ocr, correct=None, reread=None, run_model=fake_vlm, osd=fake_osd)
     r.run(pipeline.Task(book_id, ("import", "detect")))
@@ -1093,9 +1095,8 @@ def test_photos_mode_crops_pairs_merges_orients_and_exports(tmp_path):
         book_id = b.id
 
     def fake_vlm(role: str, params: dict, model: str | None):
-        assert role == "vision-language"
-        assert "photograph" in params["prompt"].lower()
-        return {"text": "180"}  # request 180° upright turn
+        assert role == "decide"
+        return {"results": {"top": {"status": "ok", "answer": {"option": "bottom"}}}}  # request 180° upright turn
 
     r = pipeline.Runner(ocr=lambda *_: {}, correct=None, reread=None, run_model=fake_vlm, osd=None)
     r.run(pipeline.Task(book_id, pipeline.STAGES))

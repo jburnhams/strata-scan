@@ -4,6 +4,10 @@ Newest first, grouped by day. One entry per change, in the same commit or PR as 
 
 ## 2026-12-12
 
+**Orientation by the `decide` role (setting `orient` now defaults to `decide`)**
+- `orient.py`: the VLM fallback for right-angle orientation (handwritten pages Tesseract cannot tell, photographs) now asks strata-models' `decide` role where the top of the scene is (top/right/bottom/left), not which clockwise turn fixes it, and falls back to the `vision-language` group when `decide` fails. `pipeline.py` queues the same call ahead. `orient=small` (or any model) still uses the old call.
+- Why: the strata-models eval (docs `tech/code/strata-models/evals/2026-12-12-decide-orient-top.md`, 504 turned photos and pages, baseline the old Savant prompt) found Snap 83.9 % against 79.8 % (unclear) in 1.9 s against 18 s and nearly free, Liquid d1.3-ultra 89.9 % in 0.5 s; asked for the turn every decide model scored lower than the baseline, so the question wording matters. Needs strata-models #318 (the `decide` role's universal contract); until it is deployed the call fails and the fallback answers.
+
 **Auto-4K Lanczos4 base upscale, `realplksr-nomos` FLUX detail upscaling, and upscale-proportional film grain (1.4 L)**
 - `src/stratascan/enhance.py`: auto-upscale low-resolution photo bases toward 4K (`3840` long side, `min_ratio=1.6`) via `strata_python.tone.upscale_base_if_small` (leaving 600 DPI flatbed scans untouched), cap `flux3-klein` dimensions to `max_side=1408` and `1.3 MP` pixel budget for 12 GB VRAM safety, AI-upscale `flux3-klein` outputs via `strata-models` `upscale` role (`realplksr-nomos`, `models_upscale`) before `frequency_blend_detail`, and restore organic film grain proportionally to upscale ratio (`max_target_sigma=1.4` via `strata_python.tone.restore_upscale_grain`).
 - `src/stratascan/export.py`: automatically export high-quality companion `.jpg` (`quality=95`, 4:4:4 subsampling, preserving embedded EXIF metadata) alongside lossless `.png` in `export/photos/`, `export/enhanced/`, and `book.zip`.
