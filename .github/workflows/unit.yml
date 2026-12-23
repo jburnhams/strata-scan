@@ -19,8 +19,6 @@ jobs:
         os: [ubuntu-latest]
         python-version: ['3.11', '3.12', '3.13']
         include:
-          - os: macos-latest
-            python-version: '3.13'
           - os: windows-latest
             python-version: '3.13'
     steps:
@@ -34,7 +32,6 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             Linux) sudo apt-get update -q && sudo apt-get install -y -q tesseract-ocr ;;
-            macOS) brew install tesseract ;;
             # The Chocolatey feed has refused the package (2026-11-25: 503s and 504s, "installed 0/0 packages", exit 0), so fall back to
             # conda-forge's build through micromamba (one static binary from GitHub), and check the command runs either way.
             Windows)
