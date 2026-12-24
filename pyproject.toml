@@ -7,7 +7,7 @@ name = "strata-scan"
 version = "0.1.0"        # the single source of truth: `stratascan.__version__` reads it back with importlib.metadata
 description = "Turn scanned books into clean pages, text and pictures (FastAPI, CLI, strata-react)"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 dependencies = [
     # The shared server code (settings, web serving, CLI commands, the database, the strata-models client, the test plugin and the gate), from
     # PyPI. It brings FastAPI, uvicorn and pydantic; [db] adds SQLAlchemy, Alembic and psycopg. While 0.x a minor release may break, so cap below
@@ -62,7 +62,7 @@ fail_under = 95
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "C4", "PT", "S", "TID"]
@@ -76,7 +76,7 @@ ignore = ["E501"]        # the formatter wraps code; long comments and docstring
 
 [tool.pyright]
 include = ["src"]
-pythonVersion = "3.11"
+pythonVersion = "3.13"
 typeCheckingMode = "strict"
 
 [tool.strata-db]
