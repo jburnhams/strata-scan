@@ -78,7 +78,7 @@ This app's records are in the shared database (schema `stratascan`; `STRATASCAN_
 
 ## CI
 
-`.github/workflows/unit.yml` (`strata-check --fast` once, then unit tests with coverage on Linux Python 3.11-3.13 and Windows; web typecheck, coverage gate, build, Storybook build; visual regression) and `integration.yml` (integration tests on Linux and Windows, web component tests, a weekly dependency audit, weekly and on demand). `update-visual-baselines.yml` (manual) rewrites the visual baselines on the CI runner for a branch, which is how a Dependabot browser or icon bump gets new baselines. `.github/dependabot.yml` keeps uv, npm and Actions dependencies current. CI installs with `uv sync --locked`, so a stale lockfile fails the build. macOS runs apart, in `macos.yml` (the same steps), which no merge or release waits for; a failure there is still a failure to fix.
+A PR waits for one job: `.github/workflows/ci.yml` (Linux, Python 3.13), with parallel steps for the checks and tests. Add new checks as steps in it, not as new jobs: jobs queue for a runner far longer than they run. `extended.yml` runs other platforms and older Pythons; no merge or release waits for it, but a failure there is still a failure to fix. `update-visual-baselines.yml` (manual) rewrites the visual baselines on the CI runner for a branch, which is how a Dependabot browser or icon bump gets new baselines. `.github/dependabot.yml` keeps uv, npm and Actions dependencies current. CI installs with `uv sync --locked`, so a stale lockfile fails the build.
 
 ## Before you say it is done
 
