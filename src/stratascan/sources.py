@@ -14,7 +14,8 @@ from dataclasses import dataclass
 
 import pypdfium2 as pdfium  # pyright: ignore[reportMissingTypeStubs]
 import pypdfium2.raw as pdfium_c  # pyright: ignore[reportMissingTypeStubs]
-from PIL import Image
+from PIL import Image, ImageOps
+from strata_python import images
 
 from stratascan import files
 
@@ -130,12 +131,17 @@ def _pictures(paths: list[str], book_id: int) -> Iterator[ScanFile]:
                 info_dpi = im.info.get("dpi")
                 dpi = round(float(info_dpi[0])) if isinstance(info_dpi, tuple) and info_dpi else None  # pyright: ignore[reportUnknownArgumentType]
                 w, h = im.size
-                if ext in KEEP:
+                # OpenCV and Tesseract ignore a colour profile, so a Display P3 or Adobe RGB photo of a page is converted here
+                srgb = images.to_srgb(im)  # `im` itself when there is nothing to convert
+                wide = srgb is not im
+                if ext in KEEP and not wide:
                     name = files.scan_name(i, ".jpg" if ext == ".jpeg" else ext)
                     shutil.copyfile(src, files.path(book_id, name))
                 else:
                     name = files.scan_name(i)
-                    im.convert("RGB").save(files.path(book_id, name))
+                    out = ImageOps.exif_transpose(srgb) if wide else im
+                    w, h = out.size
+                    out.convert("RGB").save(files.path(book_id, name), dpi=(dpi, dpi) if dpi else None)
         except OSError as e:
             raise SourceError(f"{os.path.basename(src)} is not a picture that can be read: {e}") from e
         yield ScanFile(i, name, w, h, dpi or None)

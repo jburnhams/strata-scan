@@ -2,6 +2,14 @@
 
 Newest first, grouped by day. One entry per change, in the same commit or PR as the change.
 
+## 2026-12-27
+
+**Photos of pages in Display P3 or Adobe RGB come in as sRGB**
+Asked: use the shared photo reader everywhere.
+- `src/stratascan/sources.py`: a wide-colour picture is converted on import (strata-python's `images`); others are copied as before. Books already imported are not redone.
+- `pyproject.toml`, `uv.lock`: strata-python 0.7 → 1.7.
+- `tests/unit/test_wide_colour.py` (new).
+
 ## 2026-12-24: Python 3.13 or later
 
 - `requires-python`, `uv.lock` and the lint and type-check targets now say 3.13, the version CI and the deployments already run.
