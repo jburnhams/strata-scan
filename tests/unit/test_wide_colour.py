@@ -3,7 +3,7 @@
 import struct
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageCms
 
 from stratascan import files, sources
 
@@ -67,3 +67,13 @@ def test_a_wide_photo_taken_on_its_side_comes_in_upright_with_its_dpi(tmp_path, 
     with Image.open(out / scan.file) as a:
         assert a.size == (48, 64)
         assert round(a.info["dpi"][0]) == 300
+
+
+def test_a_photo_tagged_srgb_is_copied_byte_for_byte(tmp_path, monkeypatch):
+    out = tmp_path / "book"
+    (out / "scans").mkdir(parents=True)
+    monkeypatch.setattr(files, "path", lambda book, name: str(out / name))
+    srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    Image.new("RGB", (64, 48), (200, 100, 60)).save(tmp_path / "1.jpg", icc_profile=srgb)
+    (scan,) = sources.import_scans(str(tmp_path / "1.jpg"), 1, 300)
+    assert (out / scan.file).read_bytes() == (tmp_path / "1.jpg").read_bytes()
