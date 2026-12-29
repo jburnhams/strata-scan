@@ -10,11 +10,14 @@ import './styles/app.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, RouterProvider } from 'react-router'
-import { StrataQueryProvider, ThemeProvider } from 'strata-react'
+import { StrataQueryProvider, ThemeProvider, startClientLog } from 'strata-react'
 import { BASE } from './api'
 import { routes } from './routes'
 
 const router = createBrowserRouter(routes, { basename: BASE || '/' })
+
+// Browser errors and slow or failed requests go to the site's one collector.
+startClientLog({ app: 'scan' })
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
